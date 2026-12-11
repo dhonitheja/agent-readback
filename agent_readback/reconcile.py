@@ -218,6 +218,9 @@ class _Reads:
     def __init__(self, read: Callable[[str], Any]) -> None:
         self.read, self.cache = read, {}
 
+    def clear(self) -> None:
+        self.cache = {}
+
     def __call__(self, subject: str) -> Any:
         if subject not in self.cache:
             try:
@@ -247,6 +250,10 @@ class StripeRefunds:
             raise ValueError("match_metadata must be 1-40 of A-Z a-z 0-9 _ -")
         self.verifier, self.since, self.match_metadata = verifier, since, match_metadata
         self.reads = _Reads(verifier._refunds)
+
+    def start_run(self) -> None:
+        """Forget earlier reads: each `reconcile()` reads the system of record as it is now."""
+        self.reads.clear()
 
     def find(self, claim: Claim, outcome_id: str | None = None) -> _Found:
         outcome, refunds = self.reads(claim.expected["payment_intent"])
@@ -290,6 +297,11 @@ class FhirAppointments:
         self.verifier = verifier
         self.lists = _Reads(verifier._appointments)
         self.ones = _Reads(verifier._one)
+
+    def start_run(self) -> None:
+        """Forget earlier reads: each `reconcile()` reads the system of record as it is now."""
+        self.lists.clear()
+        self.ones.clear()
 
     def find(self, claim: Claim, outcome_id: str | None = None) -> _Found:
         expected = _normalized(claim.expected)
@@ -363,6 +375,9 @@ def reconcile(
     refused: effects digested under another key would not match the ones the
     log already billed, so the same effect could be billed again.
     """
+    start_run = getattr(finder, "start_run", None)
+    if callable(start_run):
+        start_run()  # reads are cached per run, never across runs: a refund may have settled since
     if receipts is not None and key is None:
         key = receipts.key
     secret = receipt_key(key)

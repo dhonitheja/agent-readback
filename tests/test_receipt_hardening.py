@@ -934,3 +934,20 @@ def test_receipted_turns_an_effect_billed_by_another_writer_into_a_contradicted_
     assert [r.receipt_id for r in seen] == [rows[1]["receipt_id"]]
     if not fails:
         assert caught.value.receipt.receipt_id == rows[1]["receipt_id"]
+
+
+# -- Codex review on a544acf -------------------------------------------------------------
+
+def test_a_finder_reused_across_reconciles_reads_the_system_of_record_again(tmp_path):
+    """The bug: the read cache outlived the run, so a refund that settled stayed pending forever."""
+    stripe = Stripe()
+    stripe.refund("pi_A1", 2500, status="pending")
+    path = csv_file(tmp_path, ["fin-1,stripe.refund.create,pi_A1,2500,usd", "fin-2,stripe.refund.create,pi_A1,2500,usd"])
+    finder = StripeRefunds(StripeRefundVerifier(stripe.client()))
+    first = reconcile(load_outcomes(path, system="stripe"), finder, KEY)
+    assert [r.verdict for r in first] == ["pending", "contradicted"]
+    reads = stripe.methods.count("GET")
+    stripe.refunds[-1]["status"] = "succeeded"  # the bank settles it
+    second = reconcile(load_outcomes(path, system="stripe"), finder, KEY)
+    assert [r.verdict for r in second] == ["verified", "contradicted"]
+    assert stripe.methods.count("GET") == 2 * reads  # read again, still once per subject per run
