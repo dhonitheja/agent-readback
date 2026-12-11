@@ -4,6 +4,18 @@ All notable changes to `agent-readback`. Dates are UTC.
 
 ## Unreleased
 
+### Changed
+
+- LangGraph example: write tools lock per patient instead of behind one global
+  lock, so a reply's parallel tool calls for different patients overlap. One
+  patient's snapshot/write/read-back cycles still never overlap, and a call
+  whose patient can't be looked up waits for, and holds, every patient. With
+  25 ms per request, eight parallel bookings for eight patients went from
+  about 620 ms to about 90 ms. Reschedule and cancel look up the patient once
+  for both the lock and the claim.
+- The mock FHIR server handles one request at a time, so parallel tool calls
+  can't be given the same appointment id.
+
 ### Fixed
 
 - `readback dashboard` on a phone: every table had a 520px minimum width, so

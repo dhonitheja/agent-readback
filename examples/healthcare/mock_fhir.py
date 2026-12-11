@@ -15,6 +15,7 @@ Faults (set `server.fault`; applies to every write until changed):
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -30,6 +31,9 @@ class MockFhirServer:
         self.fault = "ok"
         self.down = False
         self._next_id = 1
+        # LangGraph's ToolNode calls tools from parallel threads; one request at a time
+        # keeps ids unique and the store consistent, like a real server's transactions.
+        self._lock = threading.Lock()
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self._handle), base_url=BASE)
@@ -41,6 +45,10 @@ class MockFhirServer:
         return saved
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
+        with self._lock:
+            return self._dispatch(request)
+
+    def _dispatch(self, request: httpx.Request) -> httpx.Response:
         if self.down:
             return httpx.Response(503, json={"issue": "server unavailable"})
         parts = request.url.path.removeprefix("/baseR4/").strip("/").split("/")
