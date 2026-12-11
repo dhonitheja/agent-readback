@@ -226,6 +226,7 @@ class Receipt:
     subject_digest: str | None
     observed_digest: str | None
     effect_digest: str | None
+    key_id: str
     receipt_version: int = RECEIPT_VERSION
     mac_alg: str = MAC_ALG
     mac: str = field(default="", compare=False)
@@ -360,6 +361,7 @@ def issue_receipt(
         subject_digest=keyed_digest(secret, "subject", subject) if subject else None,
         observed_digest=keyed_digest(secret, "observed", verdict.observed) if verdict.observed is not None else None,
         effect_digest=effect_digest(secret, effect) if effect else None,
+        key_id=receipt_key_id(secret),
         mac_alg=SIG_ALG if signing_key is not None else MAC_ALG,
     )
     if signing_key is not None:
@@ -372,11 +374,20 @@ def effect_digest(key: bytes, effect: str) -> str:
     return keyed_digest(key, "effect", effect)
 
 
+def receipt_key_id(key: bytes) -> str:
+    """Names the receipt key a receipt's digests were made with, without revealing it.
+
+    A signed receipt verifies with the public key alone, so this is what ties it
+    to one receipt key: a log refuses receipts whose digests came from another key.
+    """
+    return keyed_digest(key, "key-id", "readback-receipt-key")
+
+
 _FIELDS = {
     "receipt_version": int, "receipt_id": str, "outcome_id": (str, type(None)), "action": str, "system": str,
     "query": str, "verdict": str, "billable": bool, "reasons": list, "checked_at": str, "issued_at": str,
     "claim_digest": str, "subject_digest": (str, type(None)), "observed_digest": (str, type(None)),
-    "effect_digest": (str, type(None)), "mac_alg": str, "mac": str,
+    "effect_digest": (str, type(None)), "key_id": str, "mac_alg": str, "mac": str,
 }
 
 
@@ -413,7 +424,7 @@ def verify_receipt(receipt: dict[str, Any], key: bytes | str | None = None, *, p
         return "billable does not match the verdict"
     if receipt["outcome_id"] is not None and not _OUTCOME_ID.fullmatch(receipt["outcome_id"]):
         return "bad outcome_id"
-    for name in ("claim_digest", "subject_digest", "observed_digest", "effect_digest"):
+    for name in ("claim_digest", "subject_digest", "observed_digest", "effect_digest", "key_id"):
         if receipt[name] is not None and not _HEX64.fullmatch(receipt[name]):
             return f"{name} must be 64 lowercase hex characters"
     unsigned = {k: v for k, v in receipt.items() if k != "mac"}
@@ -427,7 +438,16 @@ def verify_receipt(receipt: dict[str, Any], key: bytes | str | None = None, *, p
         return "mac must be 64 lowercase hex characters"
     if not hmac.compare_digest(receipt["mac"], _mac(secret, unsigned)):
         return "the MAC does not match: the receipt was edited or made with another key"
+    if not hmac.compare_digest(receipt["key_id"], receipt_key_id(secret)):
+        return "key_id does not name the key the receipt was made with"
     return None
+
+
+def _same_public_key(a: Any, b: Any) -> bool:
+    from cryptography.hazmat.primitives import serialization
+
+    raw = serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    return hmac.compare_digest(a.public_bytes(*raw), b.public_bytes(*raw))
 
 
 class AlreadyBilled(ValueError):
@@ -467,6 +487,9 @@ class ReceiptLog(EvidenceLog):
         if Path(path).is_symlink():
             raise ValueError(f"{path} is a symbolic link; give the receipt log's real path")
         super().__init__(path, key=key, anchor=anchor)
+        if signing_key is not None and public_key is not None and not _same_public_key(signing_key.public_key(), public_key):
+            # Each place would be signed with one key and checked with the other, so the log could never verify.
+            raise ValueError("public_key is not the public key of signing_key")
         self.signing_key = signing_key
         self.public_key = public_key if public_key is not None or signing_key is None else signing_key.public_key()
         if require_signed and self.public_key is None:
@@ -540,7 +563,11 @@ class ReceiptLog(EvidenceLog):
         if isinstance(body, dict) and body.get("mac_alg") == SIG_ALG:
             if self.public_key is None:
                 return "signed with Ed25519: open the log with public_key= or signing_key="
-            return verify_receipt(body, public_key=self.public_key)
+            problem = verify_receipt(body, public_key=self.public_key)
+            if problem is None and not hmac.compare_digest(body["key_id"], receipt_key_id(self.key)):
+                # Its digests came from another receipt key, so its effect would not match what this log billed.
+                return "made with another receipt key: its digests do not match this log's"
+            return problem
         if self.require_signed:
             # Checking against the issuer's public key: a receipt that only the
             # shared HMAC key vouches for does not prove who issued it.

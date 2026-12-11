@@ -658,8 +658,7 @@ def test_an_anchor_failure_raised_as_an_error_still_tracks_the_billed_effect(tmp
     log = ReceiptLog(tmp_path / "r.jsonl", key=KEY, anchor=broken_anchor)
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
-        with pytest.raises(RuntimeWarning, match="anchor failed"):
-            log.append(issue_receipt(verdict(), KEY, effect="stripe:refund:re_1"))  # written, then the warning raises
+        log.append(issue_receipt(verdict(), KEY, effect="stripe:refund:re_1"))  # written; the anchor gap is logged
         with pytest.raises(AlreadyBilled):
             log.append(issue_receipt(verdict(), KEY, effect="stripe:refund:re_1"))
     assert [r["billable"] for r in ReceiptLog(log.path, key=KEY).receipts()] == [True]
@@ -826,3 +825,112 @@ def test_a_receipt_log_that_does_not_verify_is_a_file_error_in_reconcile(tmp_pat
     path = csv_file(tmp_path, ["fin-1,stripe.refund.create,pi_A1,1,usd"])
     assert main(["reconcile", str(path), "--system", "stripe", "--receipts", str(receipts)]) == 3
     assert "does not verify" in capsys.readouterr().err
+
+
+# -- CodeRabbit review on e86f239 --------------------------------------------------------
+
+def _refund_tool(stripe, fails):
+    class ToolError(Exception):
+        pass
+
+    def issue_refund(amount):
+        stripe.refund("pi_A1", amount)  # the refund lands either way
+        if fails:
+            raise ToolError("upstream timeout")
+        return "ok"
+
+    async def issue_refund_async(amount):
+        return issue_refund(amount)
+
+    def to_claim(amount):
+        return Claim("stripe.refund.create", "", {"payment_intent": "pi_A1", "amount": amount})
+
+    return ToolError, issue_refund, issue_refund_async, to_claim
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_a_failing_verdict_callback_never_replaces_the_tools_exception(tmp_path, is_async):
+    import asyncio
+    import sys
+
+    def broken(verdict):
+        raise RuntimeError("callback broke")
+
+    stripe = Stripe()
+    receipts = ReceiptLog(tmp_path / "r.jsonl", key=KEY)
+    ToolError, issue_refund, issue_refund_async, to_claim = _refund_tool(stripe, fails=True)
+    fn = issue_refund_async if is_async else issue_refund
+    refund = receipted(fn, StripeRefundVerifier(stripe.client()), to_claim, receipts, on_verdict=[broken])
+    with pytest.raises(ToolError, match="upstream timeout") as caught:
+        asyncio.run(refund(2500)) if is_async else refund(2500)
+    assert [r["verdict"] for r in receipts.receipts()] == ["verified"]
+    if sys.version_info >= (3, 11):
+        assert any("on_verdict callback failed: RuntimeError" in note for note in caught.value.__notes__)
+
+
+def test_an_anchor_failure_under_warnings_as_errors_never_raises_from_append(tmp_path):
+    """The receipt is written and billed, so append must return: a retry would only get AlreadyBilled."""
+    import warnings
+
+    from agent_readback import AlreadyBilled
+
+    def broken_anchor(count, head):
+        raise OSError("anchor offline")
+
+    log = ReceiptLog(tmp_path / "r.jsonl", key=KEY, anchor=broken_anchor)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        log.append(issue_receipt(verdict(), KEY, effect="stripe:refund:re_1"))
+    assert isinstance(log.anchor_error, OSError)
+    with pytest.raises(AlreadyBilled):
+        log.append(issue_receipt(verdict(), KEY, effect="stripe:refund:re_1"))
+    assert [r["billable"] for r in ReceiptLog(log.path, key=KEY).receipts()] == [True]
+
+
+def test_a_signing_key_and_public_key_that_are_not_a_pair_are_refused(tmp_path):
+    a, _, _ = keypair(tmp_path, "a")
+    b, _, _ = keypair(tmp_path, "b")
+    with pytest.raises(ValueError, match="not the public key of signing_key"):
+        ReceiptLog(tmp_path / "r.jsonl", key=KEY, signing_key=a, public_key=b.public_key(), require_signed=True)
+    assert not (tmp_path / "r.jsonl").exists()
+    log = ReceiptLog(tmp_path / "r.jsonl", key=KEY, signing_key=a, public_key=a.public_key(), require_signed=True)
+    log.append(issue_receipt(verdict(), KEY, signing_key=a, effect="stripe:refund:re_1"))
+    assert log.verify() == []
+    assert ReceiptLog(log.path, key=KEY, public_key=a.public_key(), require_signed=True).verify() == []
+
+
+def test_a_signed_receipt_made_with_another_receipt_key_cannot_bill_an_effect_twice(tmp_path):
+    """The attack: same Ed25519 key, other digest key, so the effect digest differs and bills again."""
+    private, _, _ = keypair(tmp_path)
+    other = "rk_test_" + "b" * 40
+    log = ReceiptLog(tmp_path / "r.jsonl", key=KEY, signing_key=private)
+    log.append(issue_receipt(verdict(), KEY, signing_key=private, effect="stripe:refund:re_1"))
+    with pytest.raises(ValueError, match="another receipt key"):
+        log.append(issue_receipt(verdict(), other, signing_key=private, effect="stripe:refund:re_1"))
+    assert [r["billable"] for r in ReceiptLog(log.path, key=KEY, signing_key=private).receipts()] == [True]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_receipted_turns_an_effect_billed_by_another_writer_into_a_contradicted_receipt(tmp_path, fails):
+    class RacingLog(ReceiptLog):
+        raced = False
+
+        def append(self, receipt):
+            if receipt.billable and not self.raced:
+                self.raced = True
+                super().append(receipt)  # an overlapping writer bills this effect first
+            return super().append(receipt)
+
+    stripe = Stripe()
+    receipts = RacingLog(tmp_path / "r.jsonl", key=KEY)
+    seen = []
+    ToolError, issue_refund, _, to_claim = _refund_tool(stripe, fails=fails)
+    refund = receipted(issue_refund, StripeRefundVerifier(stripe.client()), to_claim, receipts, on_receipt=[seen.append])
+    with pytest.raises(ToolError if fails else OutcomeNotVerified) as caught:
+        refund(2500)
+    rows = ReceiptLog(receipts.path, key=KEY).receipts()
+    assert [r["billable"] for r in rows] == [True, False]
+    assert rows[1]["verdict"] == "contradicted" and "already_billed" in [r["kind"] for r in rows[1]["reasons"]]
+    assert [r.receipt_id for r in seen] == [rows[1]["receipt_id"]]
+    if not fails:
+        assert caught.value.receipt.receipt_id == rows[1]["receipt_id"]

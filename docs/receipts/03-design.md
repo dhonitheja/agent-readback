@@ -32,6 +32,7 @@ Status: draft for review, 2026-11-24. Phase 3 (Design). Requirements are in
   "subject_digest": "…",
   "observed_digest": "…",
   "effect_digest": "…",
+  "key_id": "…64 hex…",
   "mac_alg": "hmac-sha256",
   "mac": "…"
 }
@@ -45,6 +46,11 @@ Status: draft for review, 2026-11-24. Phase 3 (Design). Requirements are in
   found).
 - `effect_digest` identifies the matched real-world effect (`stripe:refund:<id>`,
   `fhir:appointment:<id>:<action>`). It is what allocation and `--prior` compare.
+- `key_id` is `HMAC-SHA256(key, "key-id:" + canonical "readback-receipt-key")`.
+  It names the receipt key the digests were made with without revealing it. An
+  Ed25519-signed receipt verifies with the public key alone, so a `ReceiptLog`
+  checks `key_id` against its own key and refuses a receipt whose digests came
+  from another key (its effect would not match what the log already billed).
 - `mac` is `HMAC-SHA256(key, "readback-receipt-v1:" + canonical JSON of every
   other field)`. Canonical JSON is `sort_keys`, compact separators, ASCII only.
 

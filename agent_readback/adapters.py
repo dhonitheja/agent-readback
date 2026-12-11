@@ -151,24 +151,37 @@ class _Seen:
     """The evidence log for one `receipted()` call: keeps each verdict before writing it on.
 
     So a failed evidence-log write still leaves the verdict for the receipt. The
-    write error is held, not raised here, so it cannot replace the tool's own
-    exception; `receipted()` raises it once the receipt is issued.
+    write error, and any `on_verdict` callback error, is held, not raised here, so
+    it cannot replace the tool's own exception; `receipted()` raises it once the
+    receipt is issued.
     """
 
-    def __init__(self, log: Any) -> None:
+    def __init__(self, log: Any, callbacks: tuple[Callable[[Verdict], None], ...] = ()) -> None:
         self.verdicts: list[Verdict] = []
         self.log_error: Exception | None = None
-        self._log = log
+        self.callback_error: Exception | None = None
+        self._log, self._callbacks = log, callbacks
 
     def append(self, verdict: Verdict) -> Any:
         self.verdicts.append(verdict)
-        if self._log is None:
-            return None
-        try:
-            return self._log.append(verdict)
-        except Exception as error:  # noqa: BLE001 - any write failure is held and re-raised by receipted()
-            self.log_error = error
-            return None
+        written = None
+        if self._log is not None:
+            try:
+                written = self._log.append(verdict)
+            except Exception as error:  # noqa: BLE001 - any write failure is held and re-raised by receipted()
+                self.log_error = error
+        for callback in self._callbacks:
+            try:
+                callback(verdict)
+            except Exception as error:  # noqa: BLE001 - held and re-raised by receipted(), like a write failure
+                if self.callback_error is None:
+                    self.callback_error = error
+        return written
+
+    def held(self) -> list[tuple[str, Exception]]:
+        """Each held failure, with what failed, in the order `receipted()` reports them."""
+        found = [("evidence log write", self.log_error), ("on_verdict callback", self.callback_error)]
+        return [(what, error) for what, error in found if error is not None]
 
 
 def receipted(
@@ -193,29 +206,38 @@ def receipted(
     an MCP `ClientSession.call_tool` the caller gets the exception. If `fn`
     itself raises, its receipt is still issued and its own exception propagates;
     if issuing that receipt or writing the evidence log fails too, the failure
-    is added to it as a note. If writing the evidence log fails after a call
-    that did not raise, the receipt is still issued from the verdict and the
-    logging error propagates.
+    is added to it as a note. If writing the evidence log or an `on_verdict`
+    callback fails after a call that did not raise, the receipt is still issued
+    from the verdict and that error propagates. If another writer sharing
+    `receipts` already billed the same effect, a `contradicted` receipt with
+    reason `already_billed` is recorded instead and the call is not verified.
 
     `outcome_id(*args, **kwargs)` may return an id to store on the receipt.
 
         refund = receipted(issue_refund, verifier, to_claim, ReceiptLog("receipts.jsonl"), log=evidence)
     """
-    from .receipts import issue_receipt, receipt_key  # receipts imports alerts; keep adapters import-light
+    from .receipts import AlreadyBilled, ReceiptVerdict, issue_receipt, receipt_key  # receipts imports alerts; keep adapters import-light
 
     receipt_key(receipts.key)  # fail at wrap time, not on the first refund
     verdict_callbacks, receipt_callbacks = tuple(on_verdict), tuple(on_receipt)
 
     def inner(seen: _Seen) -> Callable[..., Any]:
         # A fresh wrapper per call: parallel calls (ToolNode threads) never share `seen`.
-        return watched(fn, verifier, to_claim, seen, said=said, on_verdict=verdict_callbacks, **watch_options)
+        # `seen` runs the on_verdict callbacks, so a failing one cannot replace the tool's exception.
+        return watched(fn, verifier, to_claim, seen, said=said, **watch_options)
 
     def issue(seen: _Seen, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         if not seen.verdicts:
             return None  # to_claim returned None: nothing was checked
         oid = outcome_id(*args, **kwargs) if outcome_id is not None else None
         receipt = issue_receipt(seen.verdicts[-1], receipts.key, outcome_id=oid, signing_key=receipts.signing_key)
-        receipts.append(receipt)
+        try:
+            receipts.append(receipt)
+        except AlreadyBilled:
+            # Another writer sharing the log billed this effect first: record that instead, never bill it twice.
+            receipt = issue_receipt(seen.verdicts[-1], receipts.key, outcome_id=oid, signing_key=receipts.signing_key,
+                                    override=ReceiptVerdict.CONTRADICTED, extra_reasons=["already_billed"])
+            receipts.append(receipt)
         for callback in receipt_callbacks:
             callback(receipt)
         return receipt
@@ -225,22 +247,29 @@ def receipted(
             raise OutcomeNotVerified(receipt)
 
     def finish(seen: _Seen, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-        if seen.log_error is not None:  # the call returned, but its evidence was not written
-            _issue_keeping(seen.log_error, issue, seen, args, kwargs)
-            raise seen.log_error
+        held = seen.held()
+        if held:  # the call returned, but its evidence was not written or a callback failed
+            (_, first), rest = held[0], held[1:]
+            for what, error in rest:
+                _attach(first, f"readback: {what} failed: {type(error).__name__}: {error}")
+            _issue_keeping(first, issue, seen, args, kwargs)
+            raise first
         gate(issue(seen, args, kwargs))
+
+    def failed(error: BaseException, seen: _Seen, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        for what, held in seen.held():
+            _attach(error, f"readback: {what} failed: {type(held).__name__}: {held}")
+        _issue_keeping(error, issue, seen, args, kwargs)
 
     if _is_async(fn):
 
         @functools.wraps(fn)
         async def run_async(*args: Any, **kwargs: Any) -> Any:
-            seen = _Seen(log)
+            seen = _Seen(log, verdict_callbacks)
             try:
                 result = await inner(seen)(*args, **kwargs)
             except BaseException as error:
-                if seen.log_error is not None:
-                    _attach(error, f"readback: evidence log write failed: {type(seen.log_error).__name__}: {seen.log_error}")
-                _issue_keeping(error, issue, seen, args, kwargs)
+                failed(error, seen, args, kwargs)
                 raise
             finish(seen, args, kwargs)
             return result
@@ -249,13 +278,11 @@ def receipted(
 
     @functools.wraps(fn)
     def run(*args: Any, **kwargs: Any) -> Any:
-        seen = _Seen(log)
+        seen = _Seen(log, verdict_callbacks)
         try:
             result = inner(seen)(*args, **kwargs)
         except BaseException as error:
-            if seen.log_error is not None:
-                _attach(error, f"readback: evidence log write failed: {type(seen.log_error).__name__}: {seen.log_error}")
-            _issue_keeping(error, issue, seen, args, kwargs)
+            failed(error, seen, args, kwargs)
             raise
         finish(seen, args, kwargs)
         return result

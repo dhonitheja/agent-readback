@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -286,7 +287,10 @@ class EvidenceLog:
                 self.anchor_error = None
             except Exception as error:  # never break the agent's flow; surface the gap instead
                 self.anchor_error = error
-                warnings.warn(f"evidence log anchor failed: {error}", RuntimeWarning, stacklevel=5)
+                try:
+                    warnings.warn(f"evidence log anchor failed: {error}", RuntimeWarning, stacklevel=5)
+                except Warning:  # warnings set to errors: the record is written, so log it rather than raise
+                    logging.getLogger("agent_readback").warning("evidence log anchor failed: %s", error)
         return self._last
 
     def _record_extras(self, seq: int, body: dict[str, Any]) -> dict[str, Any]:
