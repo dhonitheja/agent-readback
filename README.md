@@ -32,6 +32,8 @@ flowchart LR
 
 ## Verification results
 
+[Download the 90-second video walkthrough](https://github.com/dhonitheja/agent-readback/raw/refs/heads/main/docs/readback-walkthrough.mp4) (MP4, silent with on-screen text)
+
 [Try the interactive demo](https://raw.githack.com/dhonitheja/agent-readback/c491dcce5a13b25074d0287ad55d96e76ae1725d/docs/index.html) · [View the full screenshot](docs/verification-results.png)
 
 In this synthetic replay, Readback confirmed one booking, caught a missing appointment and a $35 refund for a $25 request, and left a pending refund unverified. Expand **Missing booking** in the demo and approve the retry to compare the original failure with the recovery.
