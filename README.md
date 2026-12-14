@@ -1,5 +1,11 @@
 # Readback
 
+[Explore the synthetic demo](https://raw.githack.com/dhonitheja/agent-readback/demo/verification-monitor/docs/index.html) · [Download the standalone replay](docs/index.html)
+
+Replay six FHIR booking cases and five Stripe refund cases. Expand a row to compare the claim with the observed record. Try a missing booking and approve a retry to see both verdicts. All public results are prerecorded synthetic fixtures.
+
+For live local checks run `start-monitor.cmd` on Windows or install `pip install -e ".[monitor]"` and run `python -m examples.healthcare.launch`. Keep this unauthenticated demo on loopback. Run `python -m examples.healthcare.benchmark` for 100 repetitions of six booking fixtures. Regenerate the standalone demo with `python -m examples.healthcare.export_demo`.
+
 [![tests](https://github.com/dhonitheja/agent-readback/actions/workflows/tests.yml/badge.svg)](https://github.com/dhonitheja/agent-readback/actions/workflows/tests.yml)
 
 **Check what an AI agent says it did against the system of record.**

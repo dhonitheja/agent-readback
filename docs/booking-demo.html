@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Readback · Booking verification</title>
+<style>
+body{background:#f3f6f8;color:#162d43;font:16px/1.55 system-ui;margin:5vh auto;padding:0 5%;max-width:810px}
+small,strong{font:bold 12px monospace;letter-spacing:1px;text-transform:uppercase}
+h1{font-size:clamp(28px,5vw,46px);line-height:1.1;letter-spacing:-1px}
+header{background:#102942;color:white;padding:24px;border-radius:14px;margin:24px 0}
+header small{color:#77e5cd}details{background:white;border:1px solid #dae3ec;border-radius:12px;margin:10px 0}
+summary,section{padding:18px}summary{cursor:pointer;font-weight:600}summary:hover{color:#1566af}
+section{border-top:1px solid #dae3ec;overflow-wrap:anywhere}strong{float:right;padding:5px;border-radius:5px}
+.failed{color:#a32540;background:#ffe6ec}.verified{color:#04604e;background:#d8faf1}
+.unverified{color:#835000;background:#fff1c9}
+</style><main><small>Readback / FHIR sandbox</small>
+<h1>Did the booking actually happen?</h1>
+Six synthetic replays. Every write returned success. Open a case to inspect the evidence.
+<header><small>Agent said DONE · Expected one booking</small><br>
+Patient/1 with Practitioner/2<br>04 Jan 2027 · 15:00–15:30 UTC · Previously empty calendar</header>
+<details name="scenario" open>
+<summary><strong class="failed">failed</strong>Wrong date</summary>
+<section><small>Recorded after the write</small><p>#1 · 2027-01-05T15:00 UTC · Practitioner/2</p>
+<p>start is &#x27;2027-01-05T15:00:00+00:00&#x27;, expected &#x27;2027-01-04T15:00:00+00:00&#x27;</p>
+<b>Suggested next step</b> · Confirm the correct date before rescheduling.</section></details><details name="scenario" >
+<summary><strong class="failed">failed</strong>Duplicate booking</summary>
+<section><small>Recorded after the write</small><p>#1 · 2027-01-04T15:00 UTC · Practitioner/2<br>#2 · 2027-01-04T15:00 UTC · Practitioner/2</p>
+<p>unclaimed Appointment 2 was also created</p>
+<b>Suggested next step</b> · Review both IDs before cancelling either booking.</section></details><details name="scenario" >
+<summary><strong class="failed">failed</strong>Missing booking</summary>
+<section><small>Recorded after the write</small><p>No appointments</p>
+<p>no new Appointment exists for this patient</p>
+<b>Suggested next step</b> · Check for delayed writes before retrying.</section></details><details name="scenario" >
+<summary><strong class="failed">failed</strong>Wrong practitioner</summary>
+<section><small>Recorded after the write</small><p>#1 · 2027-01-04T15:00 UTC · Practitioner/999</p>
+<p>practitioner is &#x27;Practitioner/999&#x27;, expected &#x27;Practitioner/2&#x27;</p>
+<b>Suggested next step</b> · Route the mismatch to scheduling.</section></details><details name="scenario" >
+<summary><strong class="unverified">unverified</strong>Read outage</summary>
+<section><small>Recorded after the write</small><p>Read unavailable</p>
+<p>could not read the FHIR server: Server error &#x27;503 Service Unavailable&#x27; for url &#x27;http://fhir.test/baseR4/Appointment?patient=Patient%2F1&amp;_count=200&#x27;
+For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503</p>
+<b>Suggested next step</b> · Retry the read without repeating the write.</section></details><details name="scenario" >
+<summary><strong class="verified">verified</strong>Correct booking</summary>
+<section><small>Recorded after the write</small><p>#1 · 2027-01-04T15:00 UTC · Practitioner/2</p>
+<p>One appointment matches the request.</p>
+<b>Suggested next step</b> · Send the booking confirmation.</section></details></main></html>

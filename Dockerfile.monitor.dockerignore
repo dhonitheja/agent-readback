@@ -1,0 +1,13 @@
+*
+!README.md
+!LICENSE
+!pyproject.toml
+!agent_readback/
+!agent_readback/**/*.py
+!examples/
+!examples/healthcare/
+!examples/healthcare/*.py
+!examples/healthcare/monitor.html
+**/__pycache__/
+**/.env*
+**/*.jsonl
