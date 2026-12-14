@@ -1,0 +1,97 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Readback | Booking monitor & refunds</title>
+<style>
+*{box-sizing:border-box}body{--bg:#f3f5fa;--paper:white;--ink:#19233b;--muted:#586681;--line:#dfe5ee;--accent:#5146ce;--ok:#087858;--bad:#bc384d;--wait:#996100;background:var(--bg);color:var(--ink);margin:0;font:15px/1.5 system-ui}
+body.dark{color-scheme:dark;--bg:#0f1522;--paper:#192234;--ink:#edf3ff;--muted:#b2bfd6;--line:#35435c;--accent:#b8afff;--ok:#50dfbd;--bad:#ff91a3;--wait:#ffc575}
+main,nav{width:min(1160px,94%);margin:auto}header,article,section,details{background:var(--paper);border:1px solid var(--line)}
+nav,.row,summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap}nav{height:72px}nav strong{font-size:22px;letter-spacing:-1px}nav strong:before{content:'✓';background:#5449d8;color:white;padding:3px 9px;border-radius:10px;margin-right:8px}
+small,time,footer{color:var(--muted);font-size:13px}h1{font-size:clamp(26px,4vw,36px);letter-spacing:-1.4px;margin:24px 0 0}h2{font-size:19px;margin:0 auto 0 0}button,input,select{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:9px;padding:10px 14px;max-width:100%}button,select,summary{cursor:pointer}button:hover,details:hover{border-color:var(--accent)}button.primary{background:#5449d8;color:white;border:none;font-weight:600}button:disabled{opacity:.5}
+section,article,details{border-radius:14px;padding:18px}section,.grid{margin:18px 0}.grid,.pair{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.pair{grid-template-columns:1fr 1fr}.pair>*{min-width:0}
+article b{display:block;font-size:30px}.verified{color:var(--ok)}.failed{color:var(--bad)}.unverified{color:var(--wait)}
+#bar{display:flex;height:10px;border-radius:10px;overflow:hidden;background:var(--line);margin:14px 0}#bar i{background:currentColor}
+details{margin:9px 0}summary:before{content:'▸';color:var(--accent)}details[open] summary:before{content:'▾'}summary strong{flex:1;min-width:140px}summary b{min-width:90px}summary small{min-width:92px}
+pre{background:var(--bg);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px;font-size:13px}
+footer{padding:24px 0}#notice{margin-left:auto}#case{flex:1}#log{margin-top:14px}p{margin:8px 0}
+@media(max-width:720px){.grid{grid-template-columns:1fr 1fr}.pair{grid-template-columns:1fr}nav{height:auto;padding:12px 0}summary time{width:100%}section,article,details{padding:12px}#notice{order:3;width:100%}nav button{margin-left:auto}}
+</style>
+<header><nav><strong>Readback</strong><small id="notice" role="status">Connecting…</small><button id="theme">Dark mode</button></nav></header>
+<main><h1>Verification overview</h1><small>Recorded verifier results · Times show local replay activity · No live transactions</small>
+<section class="row"><select id="domain" aria-label="Integration"><option>FHIR appointments</option><option>Stripe refunds</option></select>
+<select id="case" aria-label="Scenario"></select><button class="primary" id="run" disabled>Replay scenario →</button></section>
+<div class="grid" id="metrics"></div>
+<section><div class="row"><h2>Current outcomes</h2><small id="rate"></small></div><div id="bar"></div><div id="breakdown" class="row"></div></section>
+<div class="row"><h2>Audit log</h2><input type="search" id="search" placeholder="Search ID, case or evidence" aria-label="Search log"><select id="filter" aria-label="Current verdict"><option value="">All verdicts</option><option>verified</option><option>failed</option><option>unverified</option></select></div>
+<div id="log"></div><footer>Latest 100 runs in this process · Select a row to compare records. Refund amounts are in cents.</footer></main>
+<script>
+const $=id=>document.getElementById(id),states=['verified','failed','unverified'];
+let data={cases:{},runs:[]},pending=false;
+function add(parent,tag,text,cls=''){const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n}
+function mode(dark){document.body.classList.toggle('dark',dark);$('theme').textContent=dark?'Light mode':'Dark mode'}
+mode(localStorage.readbackTheme==='dark');
+$('theme').onclick=()=>{mode(!document.body.classList.contains('dark'));localStorage.readbackTheme=document.body.className};
+const payment=k=>k.startsWith('refund_');
+function options(){
+ $('case').replaceChildren();
+ for(const [k,[title]] of Object.entries(data.cases))if(payment(k)===Boolean($('domain').selectedIndex))$('case').add(new Option(title,k));
+ $('case').value=$('domain').selectedIndex?'refund_wrong':'drop';
+}
+$('domain').onchange=options;
+function draw(){
+ const {runs,cases}=data,total=runs.length;
+ for(const id of ['metrics','bar','breakdown'])$(id).replaceChildren();
+ for(const s of ['Total runs',...states]){
+ const count=s==='Total runs'?total:runs.filter(r=>r.status===s).length;
+ const a=add($('metrics'),'article',s[0].toUpperCase()+s.slice(1),s);add(a,'b',count);
+ if(total&&states.includes(s))add($('bar'),'i','',s).style.width=count*100/total+'%';
+ }
+ $('rate').textContent=runs.filter(r=>r.original&&r.status==='verified').length+' recovered · '+runs.filter(r=>r.action).length+' awaiting action';
+ const failures={};
+ for(const r of runs)if(r.status==='failed')failures[r.case]=(failures[r.case]||0)+1;
+ for(const [k,n] of Object.entries(failures))add($('breakdown'),'small',cases[k][0]+' × '+n);
+ if(!Object.keys(failures).length)add($('breakdown'),'small','No outstanding failures');
+ const log=$('log'),open=new Set([...log.querySelectorAll('details[open]')].map(d=>d.id));log.replaceChildren();
+ for(const r of runs){
+ const [title,tip]=cases[r.case],source=payment(r.case)?'Stripe':'FHIR';
+ if(($('filter').value&&$('filter').value!==r.status)||!(title+source+JSON.stringify(r)).toLowerCase().includes($('search').value.trim().toLowerCase()))continue;
+ const d=add(log,'details','');d.id='run-'+r.id;d.open=open.has(d.id);
+ const head=add(d,'summary','');add(head,'small',source+' · '+r.id.slice(0,6));add(head,'strong',title);
+ add(head,'time',new Date(r.at).toLocaleTimeString()+' · '+r.ms+' ms');add(head,'b',r.status,r.status);
+ add(d,'p','Snapshot → Agent reported success → '+(r.original||r.status)+(r.original?' → Approved recheck → '+r.status:''));
+ for(const e of [r.prior,r].filter(Boolean)){
+ add(d,'strong',new Date(e.at).toLocaleString()+' · '+e.status,e.status);
+ add(d,'p',e.details.join(' ')||'Record matches the claim.');
+ const pair=add(d,'div','','pair');
+ for(const [label,value] of [['Expected',e.expected],['Observed',e.observed]]){
+ const col=add(pair,'div','');add(col,'small',label);add(col,'pre',value?JSON.stringify(value,null,2):'Read unavailable');
+ }}
+ if(r.status!=='verified')add(d,'p',tip);
+ if(r.action)add(d,'button',r.action,'primary').onclick=()=>refresh('/approve/'+r.id);
+ }
+ if(!log.children.length)log.textContent=total?'No matching runs.':'Run a scenario to inspect the evidence.';
+}
+$('filter').onchange=$('search').oninput=draw;
+
+const samples={"drop": [{"action": "Approve one booking retry", "at": "2026-12-14T07:14:21.770058+00:00", "case": "drop", "details": ["no new Appointment exists for this patient"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "3a2e59e3c1ce45bc90e0379f23f7fef4", "ms": 2.65, "observed": {"created": []}, "original": null, "prior": null, "status": "failed"}, {"action": "", "at": "2026-12-14T07:14:21.771078+00:00", "case": "drop", "details": [], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "3a2e59e3c1ce45bc90e0379f23f7fef4", "ms": 1.0, "observed": {"created": [{"end": "2027-01-04T15:30:00+00:00", "id": "1", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}]}, "original": "failed", "prior": {"action": "Approve one booking retry", "at": "2026-12-14T07:14:21.770058+00:00", "case": "drop", "details": ["no new Appointment exists for this patient"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "3a2e59e3c1ce45bc90e0379f23f7fef4", "ms": 2.65, "observed": {"created": []}, "original": null, "prior": null, "status": "failed"}, "status": "verified"}], "duplicate": [{"action": "", "at": "2026-12-14T07:14:21.772604+00:00", "case": "duplicate", "details": ["unclaimed Appointment 2 was also created"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "451b827cf288444c82831c5f55355fb5", "ms": 0.86, "observed": {"created": [{"end": "2027-01-04T15:30:00+00:00", "id": "1", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, {"end": "2027-01-04T15:30:00+00:00", "id": "2", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}]}, "original": null, "prior": null, "status": "failed"}], "offline": [{"action": "Restore reads and recheck", "at": "2026-12-14T07:14:21.774617+00:00", "case": "offline", "details": ["could not read the FHIR server: Server error '503 Service Unavailable' for url 'http://fhir.test/baseR4/Appointment?patient=Patient%2F1&_count=200'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "e031a2015eae4df6bac63725d2203653", "ms": 0.8, "observed": null, "original": null, "prior": null, "status": "unverified"}, {"action": "", "at": "2026-12-14T07:14:21.774617+00:00", "case": "offline", "details": [], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "e031a2015eae4df6bac63725d2203653", "ms": 0.37, "observed": {"created": [{"end": "2027-01-04T15:30:00+00:00", "id": "1", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}]}, "original": "unverified", "prior": {"action": "Restore reads and recheck", "at": "2026-12-14T07:14:21.774617+00:00", "case": "offline", "details": ["could not read the FHIR server: Server error '503 Service Unavailable' for url 'http://fhir.test/baseR4/Appointment?patient=Patient%2F1&_count=200'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "e031a2015eae4df6bac63725d2203653", "ms": 0.8, "observed": null, "original": null, "prior": null, "status": "unverified"}, "status": "verified"}], "ok": [{"action": "", "at": "2026-12-14T07:14:21.776900+00:00", "case": "ok", "details": [], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "ad9e4b570c2546b99f076b24126bf634", "ms": 1.19, "observed": {"created": [{"end": "2027-01-04T15:30:00+00:00", "id": "1", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}]}, "original": null, "prior": null, "status": "verified"}], "refund_duplicate": [{"action": "", "at": "2026-12-14T07:14:21.777915+00:00", "case": "refund_duplicate", "details": ["unclaimed refund re_2 was also created"], "expected": {"amount": 2500, "currency": "usd", "payment_intent": "pi_demo"}, "id": "d0979062297c4f2d84b1c041bb6b9a40", "ms": 0.79, "observed": {"created": [{"amount": 2500, "charge": "ch_demo", "currency": "usd", "id": "re_1", "payment_intent": "pi_demo", "status": "succeeded"}, {"amount": 2500, "charge": "ch_demo", "currency": "usd", "id": "re_2", "payment_intent": "pi_demo", "status": "succeeded"}]}, "original": null, "prior": null, "status": "failed"}], "refund_missing": [{"action": "", "at": "2026-12-14T07:14:21.778522+00:00", "case": "refund_missing", "details": ["no new refund exists for this payment"], "expected": {"amount": 2500, "currency": "usd", "payment_intent": "pi_demo"}, "id": "479f9a0f1bca40509330d8aa60d3eadf", "ms": 0.59, "observed": {"created": []}, "original": null, "prior": null, "status": "failed"}], "refund_ok": [{"action": "", "at": "2026-12-14T07:14:21.779543+00:00", "case": "refund_ok", "details": [], "expected": {"amount": 2500, "currency": "usd", "payment_intent": "pi_demo"}, "id": "183210f8d3fb4cf6a8182df85171afbc", "ms": 0.7, "observed": {"created": [{"amount": 2500, "charge": "ch_demo", "currency": "usd", "id": "re_1", "payment_intent": "pi_demo", "status": "succeeded"}]}, "original": null, "prior": null, "status": "verified"}], "refund_pending": [{"action": "", "at": "2026-12-14T07:14:21.781039+00:00", "case": "refund_pending", "details": ["refund re_1 has status 'pending'; re-check later"], "expected": {"amount": 2500, "currency": "usd", "payment_intent": "pi_demo"}, "id": "ed4c657806b44ed2a4dd242fac01697c", "ms": 0.57, "observed": {"created": [{"amount": 2500, "charge": "ch_demo", "currency": "usd", "id": "re_1", "payment_intent": "pi_demo", "status": "pending"}]}, "original": null, "prior": null, "status": "unverified"}], "refund_wrong": [{"action": "", "at": "2026-12-14T07:14:21.781039+00:00", "case": "refund_wrong", "details": ["amount is 3500, expected 2500"], "expected": {"amount": 2500, "currency": "usd", "payment_intent": "pi_demo"}, "id": "f882cd937faf4c88978e1872290a5e5e", "ms": 0.52, "observed": {"created": [{"amount": 3500, "charge": "ch_demo", "currency": "usd", "id": "re_1", "payment_intent": "pi_demo", "status": "succeeded"}]}, "original": null, "prior": null, "status": "failed"}], "wrong_practitioner": [{"action": "", "at": "2026-12-14T07:14:21.783046+00:00", "case": "wrong_practitioner", "details": ["practitioner is 'Practitioner/999', expected 'Practitioner/2'"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "5ed7b1e3762c476abfd2170c6d54f97c", "ms": 1.21, "observed": {"created": [{"end": "2027-01-04T15:30:00+00:00", "id": "1", "patient": "Patient/1", "practitioner": "Practitioner/999", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}]}, "original": null, "prior": null, "status": "failed"}], "wrong_time": [{"action": "", "at": "2026-12-14T07:14:21.784046+00:00", "case": "wrong_time", "details": ["start is '2027-01-05T15:00:00+00:00', expected '2027-01-04T15:00:00+00:00'"], "expected": {"end": "2027-01-04T15:30:00+00:00", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-04T15:00:00+00:00", "status": "booked"}, "id": "bc647c4e5d67470b8f2e29904019f32f", "ms": 0.81, "observed": {"created": [{"end": "2027-01-04T15:30:00+00:00", "id": "1", "patient": "Patient/1", "practitioner": "Practitioner/2", "start": "2027-01-05T15:00:00+00:00", "status": "booked"}]}, "original": null, "prior": null, "status": "failed"}]};
+data.cases={"drop": ["Missing booking", "Check for delayed writes before retrying."], "duplicate": ["Duplicate booking", "Review both IDs before cancelling either booking."], "offline": ["Read outage", "Retry the read without repeating the write."], "ok": ["Correct booking", "Send the booking confirmation."], "refund_duplicate": ["Duplicate refund", "Review both refund IDs with billing."], "refund_missing": ["Missing refund", "Check settlement history before retrying."], "refund_ok": ["Correct refund", "Refund confirmed."], "refund_pending": ["Pending refund", "Wait for settlement before confirming."], "refund_wrong": ["Wrong amount", "Review the amount before issuing another refund."], "wrong_practitioner": ["Wrong practitioner", "Route the mismatch to scheduling."], "wrong_time": ["Wrong date", "Confirm the correct date before rescheduling."]};
+let seq=0;
+function replay(k){
+ const r={...samples[k][0],id:String(++seq).padStart(6,'0'),at:new Date().toISOString()};
+ data.runs.unshift(r);data.runs.length=Math.min(data.runs.length,100);
+}
+function refresh(path){
+ const [,op,key]=path.split('/');
+ if(op==='run')replay(key);
+ else {
+ const r=data.runs.find(x=>x.id===key);
+ if(!r?.action)return;
+ Object.assign(r,samples[r.case][1],{id:key,prior:{...r},at:new Date().toISOString()});
+ }
+ $('search').value=$('filter').value='';draw();
+ if(op==='run')$('log').firstChild.open=true;
+}
+$('notice').textContent='Interactive replay · Synthetic data';
+$('run').disabled=false;
+$('run').onclick=()=>refresh('/run/'+$('case').value);
+options();['ok','refund_wrong','refund_pending','drop'].forEach(replay);draw();
+</script></html>

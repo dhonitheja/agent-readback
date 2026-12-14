@@ -1,0 +1,89 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Readback | Booking monitor & refunds</title>
+<style>
+*{box-sizing:border-box}body{--bg:#f3f5fa;--paper:white;--ink:#19233b;--muted:#586681;--line:#dfe5ee;--accent:#5146ce;--ok:#087858;--bad:#bc384d;--wait:#996100;background:var(--bg);color:var(--ink);margin:0;font:15px/1.5 system-ui}
+body.dark{color-scheme:dark;--bg:#0f1522;--paper:#192234;--ink:#edf3ff;--muted:#b2bfd6;--line:#35435c;--accent:#b8afff;--ok:#50dfbd;--bad:#ff91a3;--wait:#ffc575}
+main,nav{width:min(1160px,94%);margin:auto}header,article,section,details{background:var(--paper);border:1px solid var(--line)}
+nav,.row,summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap}nav{height:72px}nav strong{font-size:22px;letter-spacing:-1px}nav strong:before{content:'✓';background:#5449d8;color:white;padding:3px 9px;border-radius:10px;margin-right:8px}
+small,time,footer{color:var(--muted);font-size:13px}h1{font-size:clamp(26px,4vw,36px);letter-spacing:-1.4px;margin:24px 0 0}h2{font-size:19px;margin:0 auto 0 0}button,input,select{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:9px;padding:10px 14px;max-width:100%}button,select,summary{cursor:pointer}button:hover,details:hover{border-color:var(--accent)}button.primary{background:#5449d8;color:white;border:none;font-weight:600}button:disabled{opacity:.5}
+section,article,details{border-radius:14px;padding:18px}section,.grid{margin:18px 0}.grid,.pair{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.pair{grid-template-columns:1fr 1fr}.pair>*{min-width:0}
+article b{display:block;font-size:30px}.verified{color:var(--ok)}.failed{color:var(--bad)}.unverified{color:var(--wait)}
+#bar{display:flex;height:10px;border-radius:10px;overflow:hidden;background:var(--line);margin:14px 0}#bar i{background:currentColor}
+details{margin:9px 0}summary:before{content:'▸';color:var(--accent)}details[open] summary:before{content:'▾'}summary strong{flex:1;min-width:140px}summary b{min-width:90px}summary small{min-width:92px}
+pre{background:var(--bg);padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px;font-size:13px}
+footer{padding:24px 0}#notice{margin-left:auto}#case{flex:1}#log{margin-top:14px}p{margin:8px 0}
+@media(max-width:720px){.grid{grid-template-columns:1fr 1fr}.pair{grid-template-columns:1fr}nav{height:auto;padding:12px 0}summary time{width:100%}section,article,details{padding:12px}#notice{order:3;width:100%}nav button{margin-left:auto}}
+</style>
+<header><nav><strong>Readback</strong><small id="notice" role="status">Connecting…</small><button id="theme">Dark mode</button></nav></header>
+<main><h1>Verification overview</h1><small>Synthetic records only · No real appointments or charges</small>
+<section class="row"><select id="domain" aria-label="Integration"><option>FHIR appointments</option><option>Stripe refunds</option></select>
+<select id="case" aria-label="Scenario"></select><button class="primary" id="run" disabled>Run scenario →</button></section>
+<div class="grid" id="metrics"></div>
+<section><div class="row"><h2>Current outcomes</h2><small id="rate"></small></div><div id="bar"></div><div id="breakdown" class="row"></div></section>
+<div class="row"><h2>Audit log</h2><input type="search" id="search" placeholder="Search ID, case or evidence" aria-label="Search log"><select id="filter" aria-label="Current verdict"><option value="">All verdicts</option><option>verified</option><option>failed</option><option>unverified</option></select></div>
+<div id="log"></div><footer>Latest 100 runs in this process · Select a row to compare records. Refund amounts are in cents.</footer></main>
+<script>
+const $=id=>document.getElementById(id),states=['verified','failed','unverified'];
+let data={cases:{},runs:[]},pending=false;
+function add(parent,tag,text,cls=''){const n=document.createElement(tag);n.textContent=text;n.className=cls;parent.append(n);return n}
+function mode(dark){document.body.classList.toggle('dark',dark);$('theme').textContent=dark?'Light mode':'Dark mode'}
+mode(localStorage.readbackTheme==='dark');
+$('theme').onclick=()=>{mode(!document.body.classList.contains('dark'));localStorage.readbackTheme=document.body.className};
+const payment=k=>k.startsWith('refund_');
+function options(){
+ $('case').replaceChildren();
+ for(const [k,[title]] of Object.entries(data.cases))if(payment(k)===Boolean($('domain').selectedIndex))$('case').add(new Option(title,k));
+ $('case').value=$('domain').selectedIndex?'refund_wrong':'drop';
+}
+$('domain').onchange=options;
+function draw(){
+ const {runs,cases}=data,total=runs.length;
+ for(const id of ['metrics','bar','breakdown'])$(id).replaceChildren();
+ for(const s of ['Total runs',...states]){
+ const count=s==='Total runs'?total:runs.filter(r=>r.status===s).length;
+ const a=add($('metrics'),'article',s[0].toUpperCase()+s.slice(1),s);add(a,'b',count);
+ if(total&&states.includes(s))add($('bar'),'i','',s).style.width=count*100/total+'%';
+ }
+ $('rate').textContent=runs.filter(r=>r.original&&r.status==='verified').length+' recovered · '+runs.filter(r=>r.action).length+' awaiting action';
+ const failures={};
+ for(const r of runs)if(r.status==='failed')failures[r.case]=(failures[r.case]||0)+1;
+ for(const [k,n] of Object.entries(failures))add($('breakdown'),'small',cases[k][0]+' × '+n);
+ if(!Object.keys(failures).length)add($('breakdown'),'small','No outstanding failures');
+ const log=$('log'),open=new Set([...log.querySelectorAll('details[open]')].map(d=>d.id));log.replaceChildren();
+ for(const r of runs){
+ const [title,tip]=cases[r.case],source=payment(r.case)?'Stripe':'FHIR';
+ if(($('filter').value&&$('filter').value!==r.status)||!(title+source+JSON.stringify(r)).toLowerCase().includes($('search').value.trim().toLowerCase()))continue;
+ const d=add(log,'details','');d.id='run-'+r.id;d.open=open.has(d.id);
+ const head=add(d,'summary','');add(head,'small',source+' · '+r.id.slice(0,6));add(head,'strong',title);
+ add(head,'time',new Date(r.at).toLocaleTimeString()+' · '+r.ms+' ms');add(head,'b',r.status,r.status);
+ add(d,'p','Snapshot → Agent reported success → '+(r.original||r.status)+(r.original?' → Approved recheck → '+r.status:''));
+ for(const e of [r.prior,r].filter(Boolean)){
+ add(d,'strong',new Date(e.at).toLocaleString()+' · '+e.status,e.status);
+ add(d,'p',e.details.join(' ')||'Record matches the claim.');
+ const pair=add(d,'div','','pair');
+ for(const [label,value] of [['Expected',e.expected],['Observed',e.observed]]){
+ const col=add(pair,'div','');add(col,'small',label);add(col,'pre',value?JSON.stringify(value,null,2):'Read unavailable');
+ }}
+ if(r.status!=='verified')add(d,'p',tip);
+ if(r.action)add(d,'button',r.action,'primary').onclick=()=>refresh('/approve/'+r.id);
+ }
+ if(!log.children.length)log.textContent=total?'No matching runs.':'Run a scenario to inspect the evidence.';
+}
+$('filter').onchange=$('search').oninput=draw;
+async function refresh(path){
+ if(pending)return;
+ pending=true;
+ try{
+ if(path){const res=await fetch(path,{method:'POST',headers:{'X-Readback':'demo'}});if(!res.ok)throw Error('Action rejected. Check the latest result.')}
+ const response=await fetch('/runs',{cache:'no-store'});if(!response.ok)throw Error('Disconnected');
+ const next=await response.json(),changed=JSON.stringify(data)!==JSON.stringify(next);data=next;
+ if(!$('case').length)options();
+ if(changed)draw();
+ $('notice').textContent='● Connected · Refreshes every 3s';$('run').disabled=false;
+ }catch(e){$('notice').textContent=e.message+' · Retrying';$('run').disabled=true}
+ finally{pending=false}
+}
+$('run').onclick=()=>refresh('/run/'+$('case').value);
+refresh();setInterval(()=>refresh(),3000);
+</script></html>

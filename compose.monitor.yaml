@@ -1,0 +1,25 @@
+services:
+  monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile.monitor
+    ports: ["127.0.0.1:8765:8765"]
+    environment:
+      READBACK_TRACE: "1"
+      READBACK_DEMO_DATABASE: "dbname=readback host=db user=readback"
+      PGPASSWORD: ${DEMO_DB_PASSWORD:?Set DEMO_DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: readback
+      POSTGRES_PASSWORD: ${DEMO_DB_PASSWORD:?Set DEMO_DB_PASSWORD}
+    volumes: ["events:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U readback"]
+      interval: 3s
+      retries: 15
+volumes:
+  events:

@@ -1,0 +1,8 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY pyproject.toml README.md LICENSE ./
+COPY agent_readback/ agent_readback/
+COPY examples/healthcare/ examples/healthcare/
+RUN pip install --no-cache-dir ".[monitor]" gunicorn
+USER 65534
+CMD ["gunicorn","--workers","1","--bind","0.0.0.0:8765","examples.healthcare.monitor:create_app()"]
