@@ -36,6 +36,16 @@ flowchart LR
     G --> H
 ```
 
+## Verification results
+
+[Try the interactive demo](https://raw.githack.com/dhonitheja/agent-readback/c491dcce5a13b25074d0287ad55d96e76ae1725d/docs/index.html) · [View the full screenshot](docs/verification-results.png)
+
+In this synthetic replay, Readback confirmed one booking, caught a missing appointment and a $35 refund for a $25 request, and left a pending refund unverified. Expand **Missing booking** in the demo and approve the retry to compare the original failure with the recovery.
+
+![Readback dashboard showing four synthetic checks, one verified, two failed and one unverified](docs/verification-results.png)
+
+**Booking benchmark.** All 600 verdicts matched expectations across six simulated FHIR scenarios repeated 100 times each. Readback flagged 400 faulty bookings, verified 100 correct bookings and marked 100 unreadable outcomes as unverified. This measures repeatability on fixed cases. [View the benchmark code](https://github.com/dhonitheja/agent-readback/blob/c491dcce5a13b25074d0287ad55d96e76ae1725d/examples/healthcare/benchmark.py).
+
 ## Quick start
 
 Install (Python 3.10+; the only runtime dependency is `httpx`):
