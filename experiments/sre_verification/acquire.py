@@ -34,7 +34,7 @@ def main():
     from huggingface_hub import HfApi, snapshot_download
     import secrets
     parser = argparse.ArgumentParser()
-    parser.add_argument("--revision", default="v1.0.0")
+    parser.add_argument("--revision", default="6318b7dc500447628d4f4987c0a1685e36ff4b3f")
     parser.add_argument("--root", type=Path, default=Path("data"))
     args = parser.parse_args()
     root = args.root.resolve()
@@ -45,11 +45,20 @@ def main():
         raise ValueError("Expected immutable dataset commit")
     vault = root / "vault"
     snapshot_download(REPO, repo_type="dataset", revision=revision,
-                      allow_patterns=["index.jsonl", "release.json"], local_dir=vault)
+                      allow_patterns=["index.jsonl", "release.json", "manifest.json"], local_dir=vault)
     rows = [json.loads(line) for line in (vault / "index.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     selected = select(rows)
-    patterns = ["benchmark/" + r["case_key"] + "/raw_data/*" for r in selected]
-    patterns += ["benchmark/" + r["case_key"] + "/tool_cache.json" for r in selected]
+    patterns = []
+    for row in selected:
+        prefix = "benchmark/" + row["case_key"] + "/"
+        if row["metadata_path"] != prefix + "metadata.json":
+            raise ValueError("Unexpected metadata path; stop for review")
+        patterns.extend(prefix + "raw_data/" + name for name in
+                        ("alert.json", "k8s_states.json", "logs.json", "metrics.csv"))
+        patterns.append(prefix + "metadata.json")
+        if row["tool_cache_path"] != prefix + "tool_cache.json":
+            raise ValueError("Unexpected cache path; stop for review")
+        patterns.append(prefix + "tool_cache.json")
     snapshot_download(REPO, repo_type="dataset", revision=revision,
                       allow_patterns=patterns, local_dir=vault)
     salt = secrets.token_bytes(32)
