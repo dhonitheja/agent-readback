@@ -1,0 +1,96 @@
+"""Local desktop reviewer UI; never runs predictions or sends telemetry."""
+import argparse
+import json
+import tkinter as tk
+from tkinter import ttk, messagebox
+from pathlib import Path
+from benchmark_annotation import load_claims, validate, write
+from benchmark_score import LABELS, ABSTAIN
+from freeze_development import verify
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--claims",type=Path,required=True)
+    p.add_argument("--claims-sha256",required=True)
+    p.add_argument("--output",type=Path,required=True)
+    a=p.parse_args()
+    claims,sha=load_claims(a.claims)
+    if sha!=a.claims_sha256: raise PermissionError("Claim hash mismatch")
+    root=Path(__file__).resolve().parent/"data"
+    freeze=root/"vault"/"development-freeze.json"
+    verify(root,freeze)
+    ids=sorted(json.loads(freeze.read_bytes())["cases"])
+    keys=sorted(claims)
+    if len(ids)!=3 or any(k[0] not in ("dev1","dev2","dev3") for k in keys):
+        raise PermissionError("Development only")
+    if a.output.exists(): raise FileExistsError(a.output)
+    if Path(__file__).resolve().parents[2] in a.output.resolve().parents:
+        raise PermissionError("Keep annotations outside repository")
+    draft=a.output.with_suffix(".draft.json")
+    saved={}
+    if draft.exists():
+        d=json.loads(draft.read_bytes())
+        if d["sha"]!=sha: raise PermissionError("Draft hash mismatch")
+        saved={(r["incident"],r["claim_id"]):r for r in d["rows"]}
+        if not set(saved)<=set(keys): raise ValueError("Unexpected draft keys")
+    win=tk.Tk()
+    win.title("Readback SRE | Blind local reviewer")
+    win.geometry("1100x750")
+    pos=0
+    progress=ttk.Label(win);progress.pack(pady=8)
+    claimbox=tk.Text(win,height=8,wrap="word");claimbox.pack(fill="x",padx=12)
+    evidence=tk.Text(win,wrap="word");evidence.pack(fill="both",expand=True,padx=12,pady=8)
+    verdict=tk.StringVar()
+    ttk.Combobox(win,textvariable=verdict,values=[v for v in LABELS+ABSTAIN if v!="INVALID_CLAIM"],state="readonly").pack(fill="x",padx=12)
+    ttk.Label(win,text="Evidence note (command and observed value; minimum 15 characters)").pack()
+    note=tk.Text(win,height=4,wrap="word");note.pack(fill="x",padx=12)
+    def show():
+        k=keys[pos];c=json.loads(claims[k]["claim_text"])
+        progress.config(text=f"Claim {pos+1}/{len(keys)} | Saved {len(saved)} | {k[0]} {k[1]}")
+        claimbox.config(state="normal");claimbox.delete("1.0","end");claimbox.insert("1.0",json.dumps(c,indent=2));claimbox.config(state="disabled")
+        doc=json.loads((root/"sandbox"/ids[int(k[0][-1])-1]/"k8s_states.json").read_bytes())
+        # Narrow raw table excerpts only. No describe, YAML, logs or secrets.
+        import re
+        excerpts=[]
+        for command,value in doc.items():
+            if not isinstance(value,str) or not isinstance(command,str): continue
+            if not re.fullmatch(r"kubectl get pods(?: [a-z0-9.-]+)? -n "+re.escape(c["namespace"])+r"(?: -o wide| --show-labels)?",command): continue
+            for line in value.splitlines():
+                fields=line.split()
+                if len(fields)>=5 and fields[0]==c["name"]:
+                    excerpts.append(command+"\nNAME READY STATUS RESTARTS AGE (first five fields)\n"+" ".join(fields[:5]))
+        evidence.config(state="normal");evidence.delete("1.0","end")
+        evidence.insert("1.0","\n\n".join(excerpts) or "No matching table excerpt. Inspect permitted local capture separately. Absence here is not proof.")
+        evidence.config(state="disabled")
+        r=saved.get(k,{})
+        verdict.set(r.get("verdict",""));note.delete("1.0","end");note.insert("1.0",r.get("evidence_note",""))
+    def save():
+        v=verdict.get();n=note.get("1.0","end").strip()
+        if v not in LABELS+ABSTAIN or v=="INVALID_CLAIM" or len(n)<15:
+            messagebox.showerror("Review","Select a verdict and enter an evidence note.");return False
+        k=keys[pos];saved[k]={"incident":k[0],"claim_id":k[1],"verdict":v,"evidence_note":n}
+        tmp=draft.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"sha":sha,"rows":list(saved.values())},indent=2),encoding="utf-8")
+        tmp.replace(draft)
+        progress.config(text=f"Claim {pos+1}/{len(keys)} | Saved {len(saved)}")
+        return True
+    def move(delta):
+        nonlocal pos
+        if save():
+            pos=max(0,min(len(keys)-1,pos+delta));show()
+    def export():
+        try:
+            if not save(): return
+            verify(root,freeze)
+            rows=validate(claims,list(saved.values()))
+            write(a.output,[rows[k] for k in sorted(rows)])
+            messagebox.showinfo("Export","Completed annotation exported.")
+            win.destroy()
+        except Exception as exc: messagebox.showerror("Export",str(exc))
+    bar=ttk.Frame(win);bar.pack(pady=8)
+    for label,fn in [("Save & previous",lambda:move(-1)),("Save",save),("Save & next",lambda:move(1)),("Export complete review",export)]:
+        ttk.Button(bar,text=label,command=fn).pack(side="left",padx=5)
+    win.protocol("WM_DELETE_WINDOW",lambda: win.destroy() if messagebox.askyesno("Close","Close? Unsaved edits to this claim will be lost.") else None)
+    show();win.mainloop()
+
+if __name__=="__main__": main()
