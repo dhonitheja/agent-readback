@@ -87,6 +87,11 @@ def log_findings(i:int):
     check(case)
     return {"local_only":True,"findings":findings(json.loads((case/"logs.json").read_text(encoding="utf-8")))}
 
+@app.get("/api/cases/{i}/analysis")
+def analysis(i:int):
+    from incident_analysis import analyze
+    return analyze(case_path(i))
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8766)
