@@ -176,6 +176,29 @@ async def import_review(i:int,request:Request):
     finally:
         RUN_LOCK.release()
 
+@app.post("/api/cases/{i}/grounded")
+async def grounded_run(i:int,request:Request):
+    from deterministic_workflow import investigate,compare_report
+    from starlette.concurrency import run_in_threadpool
+    case=case_path(i)
+    if request.headers.get("content-type","").split(";")[0]!="application/json": raise HTTPException(415)
+    raw=bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>262144: raise HTTPException(413)
+    if not RUN_LOCK.acquire(blocking=False): raise HTTPException(409)
+    try:
+        submitted=json.loads(raw)
+        if submitted is not None and not isinstance(submitted,dict): raise ValueError("Invalid report")
+        fresh=await run_in_threadpool(investigate,DATA,case)
+        return fresh if submitted is None else compare_report(fresh,submitted)
+    except (ValueError,TypeError,KeyError,RecursionError):
+        raise HTTPException(400,"Invalid report or capture")
+    except (OSError,RuntimeError):
+        raise HTTPException(503,"Capture integrity or availability failure")
+    finally:
+        RUN_LOCK.release()
+
 if __name__=="__main__":
     import uvicorn
     print("Local dashboard session token:",SESSION_TOKEN,flush=True)
