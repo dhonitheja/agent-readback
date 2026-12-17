@@ -7,14 +7,23 @@ from metrics_adapter import verify_metric
 
 class MultiSourceTests(unittest.TestCase):
     def test_log_list(self):
-        c = Claim("demo", "LogStream", "api", "log_contains", "timeout")
-        self.assertEqual(verify_log(c, {"demo/api": ["timeout"]})["verdict"], Verdict.VERIFIED)
+        c = Claim("demo", "LogStream", "api", "log_contains", "request timeout")
+        self.assertEqual(verify_log(c, {"demo/api": ["request timeout"]})["verdict"], Verdict.LITERAL_PRESENT)
     def test_log_absence(self):
-        c = Claim("demo", "LogStream", "api", "log_contains", "timeout")
+        c = Claim("demo", "LogStream", "api", "log_contains", "request timeout")
         self.assertEqual(verify_log(c, {"demo/api": "ready"})["verdict"], Verdict.INSUFFICIENT_TELEMETRY)
     def test_log_wrong_stream(self):
-        c = Claim("demo", "LogStream", "api", "log_contains", "timeout")
-        self.assertEqual(verify_log(c, {"demo/other": "timeout"})["verdict"], Verdict.INSUFFICIENT_TELEMETRY)
+        c = Claim("demo", "LogStream", "api", "log_contains", "request timeout")
+        self.assertEqual(verify_log(c, {"demo/other": "request timeout"})["verdict"], Verdict.INSUFFICIENT_TELEMETRY)
+    def test_short_literal(self):
+        c = Claim("demo", "LogStream", "api", "log_contains", "a")
+        self.assertEqual(verify_log(c, {"demo/api":"anything"})["verdict"], Verdict.NOT_VERIFIABLE)
+    def test_negated_literal_not_factual(self):
+        c = Claim("demo", "LogStream", "api", "log_contains", "request timeout")
+        self.assertEqual(verify_log(c, {"demo/api":"no request timeout observed"})["verdict"], Verdict.LITERAL_PRESENT)
+    def test_word_boundary(self):
+        c = Claim("demo", "LogStream", "api", "log_contains", "request timeout")
+        self.assertEqual(verify_log(c, {"demo/api":"request timeouts"})["verdict"], Verdict.INSUFFICIENT_TELEMETRY)
     def test_metric(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "metrics.csv"
