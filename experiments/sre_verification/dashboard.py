@@ -51,6 +51,29 @@ def download(i:int,fmt:str):
     if not path.is_file(): raise HTTPException(404,"Run investigation first")
     return FileResponse(path,filename="readback-case-"+str(i)+"."+fmt)
 
+
+@app.get("/api/status")
+def status():
+    from budget_controller import Budget
+    ledger=DATA/"vault"/"budget.db"
+    reserved=Budget(ledger).reserved() if ledger.exists() else 0
+    return {"reserved_microdollars":reserved,"operating_cap_microdollars":Budget.OPERATING_CAP,"hard_cap_microdollars":Budget.HARD_CAP,"external_models_enabled":False}
+
+@app.get("/api/cases/{i}/review")
+def review(i:int):
+    import hashlib
+    from secure_gateway import payload, approved_payload
+    case=case_path(i)
+    data=payload(case)
+    audit=DATA/"vault"/"audit_findings.json"
+    record=DATA/"vault"/(case.name+".approval.json")
+    approved=False
+    try:
+        approved=approved_payload(case,audit,record)==data
+    except (PermissionError,OSError,ValueError,KeyError):
+        pass
+    return {"payload":json.loads(data),"sha256":hashlib.sha256(data).hexdigest(),"approved":approved,"approval_method":"Host CLI only; manual audit review required"}
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8766)
