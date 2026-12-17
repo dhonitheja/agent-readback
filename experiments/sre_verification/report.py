@@ -10,6 +10,8 @@ from verifier import verify
 from text_verifier import verify_text
 from log_adapter import verify_log
 from metrics_adapter import verify_metric
+from config_verifier import verify_config
+from yaml_parser import parse_yaml_captures
 
 def evaluate(directory, claims):
     directory = Path(directory)
@@ -18,7 +20,13 @@ def evaluate(directory, claims):
     logs = json.loads((directory / "logs.json").read_text(encoding="utf-8"))
     captured = isinstance(document, dict) and any(k.startswith("kubectl ") for k in document)
     snapshot = resources(document) if not captured else None
+    config = None
     def route(c):
+        nonlocal config
+        if c.kind == 'Service' and c.predicate == 'selects_pod':
+            if config is None:
+                config = list(parse_yaml_captures(document)) if captured else []
+            return verify_config(c, config)
         if c.kind == "LogStream":
             return verify_log(c, logs)
         if c.kind == "MetricSeries":
