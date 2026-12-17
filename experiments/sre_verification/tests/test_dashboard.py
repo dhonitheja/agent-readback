@@ -46,3 +46,10 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(r.status_code,409)
         finally:
             dashboard.RUN_LOCK.release()
+
+    def test_login_origin_policy(self):
+        self.client.cookies.clear()
+        self.assertEqual(self.client.get("/").headers["referrer-policy"],"same-origin")
+        for origin in ("null","https://evil.example"):
+            r=self.client.post("/login",data={"token":dashboard.SESSION_TOKEN},headers={"origin":origin})
+            self.assertEqual(r.status_code,403)
