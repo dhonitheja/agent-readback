@@ -31,7 +31,7 @@ def screen_metrics(path):
         except (ValueError,TypeError,KeyError):
             skipped.append({"series":field,"reason":"invalid_numeric"})
             continue
-        if all(a<=b for a,b in zip(values,values[1:])) and len(set(values))>2:
+        if re.search(r"(?:_total|_count|_counter)$",field,re.I) and all(a<=b for a,b in zip(values,values[1:])):
             skipped.append({"series":field,"reason":"monotonic_possible_counter"})
             continue
         center=median(values)
@@ -39,12 +39,17 @@ def screen_metrics(path):
         if mad<=0 and all(v==center for v in values):
             skipped.append({"series":field,"reason":"constant"})
             continue
+        if mad==0 and sum(v!=center for v in values)>len(values)/4:
+            skipped.append({"series":field,"reason":"low_variance_non_sparse"})
+            continue
         evaluated+=1
+        series_flags=[]
         for i,v in enumerate(values):
             score=0.6745*abs(v-center)/mad if mad>0 else None
             if (mad==0 and v!=center) or (score is not None and math.isfinite(score) and score>3.5):
-                flags.append({"series":field,"value":v,"median":center,"score":score,"direction":"above" if v>center else "below","method":"MAD" if mad>0 else "constant_baseline_departure","evidence":{"file":"metrics.csv","row":i+2,"column":field,"time":rows[i]["time"]}})
-    flags.sort(key=lambda x:-(x["score"] or 0))
+                series_flags.append({"rank_score":score if score is not None else abs(v-center)/max(abs(center),1e-12),"series":field,"value":v,"median":center,"score":score,"direction":"above" if v>center else "below","method":"MAD" if mad>0 else "constant_baseline_departure","evidence":{"file":"metrics.csv","row":i+2,"column":field,"time":rows[i]["time"]}})
+        flags.extend(sorted(series_flags,key=lambda x:-x["rank_score"])[:3])
+    flags.sort(key=lambda x:-x["rank_score"])
     return {"status":"screened" if evaluated else "no_eligible_series","evaluated_series":evaluated,"skipped_series":skipped,"flag_count":len(flags),"flags":flags[:30],"method":"Within-capture median/MAD; raw units; not a healthy baseline"}
 
 def analyze(case):
