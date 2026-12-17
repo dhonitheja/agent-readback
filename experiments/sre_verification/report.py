@@ -8,15 +8,23 @@ from sandbox import check
 from telemetry import resources
 from verifier import verify
 from text_verifier import verify_text
+from log_adapter import verify_log
+from metrics_adapter import verify_metric
 
 def evaluate(directory, claims):
     directory = Path(directory)
     check(directory)
     document = json.loads((directory / "k8s_states.json").read_text(encoding="utf-8"))
+    logs = json.loads((directory / "logs.json").read_text(encoding="utf-8"))
     captured = isinstance(document, dict) and any(k.startswith("kubectl ") for k in document)
     snapshot = resources(document) if not captured else None
-    return [{"claim": asdict(c), "result": verify_text(c, document) if captured
-             else asdict(verify(c, snapshot))} for c in claims]
+    def route(c):
+        if c.kind == "LogStream":
+            return verify_log(c, logs)
+        if c.kind == "MetricSeries":
+            return verify_metric(c, directory / "metrics.csv")
+        return verify_text(c, document) if captured else asdict(verify(c, snapshot))
+    return [{"claim": asdict(c), "result": route(c)} for c in claims]
 
 def main():
     parser = argparse.ArgumentParser()
