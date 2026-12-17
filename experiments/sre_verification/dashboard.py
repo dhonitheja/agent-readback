@@ -155,6 +155,27 @@ def analysis(i:int):
     from incident_analysis import analyze
     return analyze(case_path(i))
 
+@app.post("/api/cases/{i}/import-review")
+async def import_review(i:int,request:Request):
+    from review_import import review_bytes
+    from starlette.concurrency import run_in_threadpool
+    case_path(i)
+    if request.headers.get("content-type","").split(";")[0]!="application/json":
+        raise HTTPException(415)
+    raw=bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>262144: raise HTTPException(413)
+    if not RUN_LOCK.acquire(blocking=False): raise HTTPException(409)
+    try:
+        return await run_in_threadpool(review_bytes,DATA,i,bytes(raw))
+    except (ValueError,TypeError,KeyError,RecursionError):
+        raise HTTPException(400,"Invalid report or capture")
+    except OSError:
+        raise HTTPException(503,"Dataset unavailable or integrity check failed")
+    finally:
+        RUN_LOCK.release()
+
 if __name__=="__main__":
     import uvicorn
     print("Local dashboard session token:",SESSION_TOKEN,flush=True)
