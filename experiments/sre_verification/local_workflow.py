@@ -90,6 +90,8 @@ def main():
     report,usage=infer(request,att,data,records,keys)
     verify(root,freeze)
     result=review(case,report,aliases)
+    from narrative_review import inspect_narrative
+    result['narrative_review']=inspect_narrative(case,report,aliases,json.loads(data)['observations'])
     verify(root,freeze)
     out={"mode":"local_llm_development","model":MODEL,"local_calls":1,"paid_api_calls":0,
          "request_sha256":hashlib.sha256(request).hexdigest(),"usage":usage,"model_report":report,
