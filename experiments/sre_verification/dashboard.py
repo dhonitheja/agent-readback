@@ -1,5 +1,9 @@
 """Loopback-only development dashboard; no external model calls."""
 import json
+import secrets
+import threading
+import hmac
+from fastapi.responses import JSONResponse, RedirectResponse
 from pathlib import Path
 from collections import Counter
 from fastapi import FastAPI, HTTPException, Request
@@ -10,19 +14,55 @@ from incident_report import write_report
 app=FastAPI(title="Readback SRE local pilot",docs_url=None,redoc_url=None,openapi_url=None)
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/"data"
+SESSION_TOKEN=secrets.token_urlsafe(32)
+RUN_LOCK=threading.Lock()
 
 @app.middleware("http")
 async def local_only(request:Request,call_next):
-    from fastapi.responses import JSONResponse
-    if request.headers.get("host") not in {"127.0.0.1:8766","localhost:8766"}:
-        return JSONResponse({"error":"Local host required"},status_code=403)
-    if request.method=="POST" and request.headers.get("origin") not in {"http://127.0.0.1:8766","http://localhost:8766"}:
-        return JSONResponse({"error":"Local origin required"},status_code=403)
-    response=await call_next(request)
+    host=request.headers.get("host")
+    origin=request.headers.get("origin")
+    if host not in {"127.0.0.1:8766","localhost:8766"}:
+        response=JSONResponse({"error":"Local host required"},status_code=403)
+    elif request.method=="POST" and origin!="http://"+host:
+        response=JSONResponse({"error":"Local origin required"},status_code=403)
+    elif request.url.path=="/login" and request.method=="POST":
+        response=await call_next(request)
+    elif not hmac.compare_digest(request.cookies.get("readback_session","").encode(),SESSION_TOKEN.encode()):
+        if request.url.path=="/" and request.method=="GET":
+            response=HTMLResponse('<!doctype html><title>Readback login</title><h1>Readback SRE</h1><form method="post" action="/login"><label>Session token <input name="token" type="password" required></label><button>Sign in</button></form>')
+        else:
+            response=JSONResponse({"error":"Session required"},status_code=401)
+    else:
+        response=await call_next(request)
     response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["X-Frame-Options"]="DENY"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     return response
+
+@app.post("/login")
+async def login(request:Request):
+    from urllib.parse import parse_qs
+    if request.headers.get("content-type","").split(";")[0]!="application/x-www-form-urlencoded":
+        raise HTTPException(415)
+    raw=bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw)>1024: raise HTTPException(413)
+    try:
+        token=parse_qs(raw.decode("ascii"),max_num_fields=2).get("token",[""])[0]
+    except (ValueError,UnicodeError):
+        raise HTTPException(400)
+    if not hmac.compare_digest(token.encode(),SESSION_TOKEN.encode()):
+        raise HTTPException(401,"Invalid session token")
+    response=RedirectResponse("/",status_code=303)
+    response.set_cookie("readback_session",SESSION_TOKEN,httponly=True,samesite="strict",path="/")
+    return response
+
+@app.get("/dashboard.js")
+def javascript():
+    return FileResponse(ROOT/"dashboard.js",media_type="application/javascript")
 
 def case_path(i):
     if i not in (1,2,3): raise HTTPException(404)
@@ -39,9 +79,13 @@ def home():
 
 @app.post("/api/cases/{i}/run")
 def run(i:int):
-    out=run_controls(case_path(i))
-    write_report(out,DATA/"reports"/("case-"+str(i)))
-    return out
+    if not RUN_LOCK.acquire(blocking=False): raise HTTPException(409,"Investigation already running")
+    try:
+        out=run_controls(case_path(i))
+        write_report(out,DATA/"reports"/("case-"+str(i)))
+        return out
+    finally:
+        RUN_LOCK.release()
 
 @app.get("/api/cases/{i}/report/{fmt}")
 def download(i:int,fmt:str):
@@ -98,4 +142,5 @@ def analysis(i:int):
 
 if __name__=="__main__":
     import uvicorn
+    print("Local dashboard session token:",SESSION_TOKEN,flush=True)
     uvicorn.run(app,host="127.0.0.1",port=8766)
