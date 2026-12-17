@@ -3,6 +3,7 @@ from freeze_development import verify
 from diagnostic_evidence import collect, verify_signal
 from grounded_renderer import render
 from fallback_recommendations import recommend
+from dependency_graph import inspect
 
 def investigate(root,case):
     freeze=root/"vault"/"development-freeze.json"
@@ -13,9 +14,10 @@ def investigate(root,case):
         raise PermissionError("Development capture required")
     projection,evidence=collect(case)
     grounded=render([],projection,evidence,lambda row:verify_signal(case,row))
+    topology=inspect(case,grounded['findings'])
     verify(root,freeze)
     return {"mode":"deterministic_development","model":None,"local_calls":0,"paid_api_calls":0,
-            "grounded_report":grounded,"recommended_checks":recommend(grounded),
+            "dependency_analysis":topology,"grounded_report":grounded,"recommended_checks":recommend(grounded),
             "hypotheses":[],"rejected_hypotheses":[],"root_cause":"not_established",
             "independent_accuracy":None}
 
