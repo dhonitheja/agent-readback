@@ -87,6 +87,21 @@ def run(i:int):
     finally:
         RUN_LOCK.release()
 
+@app.post("/api/cases/{i}/isolated-run")
+def isolated_run(i:int):
+    from isolated_controls import execute
+    import subprocess
+    case=case_path(i)
+    if not RUN_LOCK.acquire(blocking=False): raise HTTPException(409,"Investigation already running")
+    try:
+        out=execute(DATA,case)
+        write_report(out,DATA/"reports"/("case-"+str(i)))
+        return out
+    except (OSError,ValueError,subprocess.SubprocessError):
+        raise HTTPException(503,"Isolated verification failed; check Docker and frozen dataset")
+    finally:
+        RUN_LOCK.release()
+
 @app.get("/api/cases/{i}/report/{fmt}")
 def download(i:int,fmt:str):
     case_path(i)
