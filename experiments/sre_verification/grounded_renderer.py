@@ -2,8 +2,8 @@
 def render(selection, projection, evidence, verify):
     registry={r["id"]:r for r in projection["signals"]}
     if len(registry)!=len(projection["signals"]): raise ValueError("Duplicate registry IDs")
-    if not isinstance(selection,list) or not 1<=len(selection)<=5:
-        raise ValueError("Expected one to five evidence IDs")
+    if not isinstance(selection,list) or not 0<=len(selection)<=5:
+        raise ValueError("Expected zero to five evidence IDs")
     if any(type(x) is not str for x in selection): raise ValueError("Invalid evidence ID type")
     if len(set(selection))!=len(selection): raise ValueError("Duplicate selection")
     findings=[]; rejected=[]
