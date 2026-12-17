@@ -12,6 +12,7 @@ from log_adapter import verify_log
 from metrics_adapter import verify_metric
 from config_verifier import verify_config
 from ownership_verifier import verify_ownership
+from text_ownership import parse_owners, verify_name_ownership
 from yaml_parser import parse_yaml_captures
 
 def evaluate(directory, claims):
@@ -22,8 +23,13 @@ def evaluate(directory, claims):
     captured = isinstance(document, dict) and any(k.startswith("kubectl ") for k in document)
     snapshot = resources(document) if not captured else None
     config = None
+    owners = None
     def route(c):
-        nonlocal config
+        nonlocal config, owners
+        if c.kind == 'Deployment' and c.predicate == 'owns_pod_by_name':
+            if owners is None:
+                owners = parse_owners(document) if captured else {}
+            return verify_name_ownership(c, owners)
         if (c.kind, c.predicate) in {('Service','selects_pod'), ('Deployment','owns_pod')}:
             if config is None:
                 config = list(parse_yaml_captures(document)) if captured else []
