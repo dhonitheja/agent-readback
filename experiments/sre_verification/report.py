@@ -1,16 +1,22 @@
-"""Offline structured-claim CLI. No model calls or vault access."""
+"""Offline claim CLI; no model calls or vault access."""
 import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
 from claims import Claim
-from telemetry import load_snapshot
+from sandbox import check
+from telemetry import resources
 from verifier import verify
+from text_verifier import verify_text
 
 def evaluate(directory, claims):
-    snapshot = load_snapshot(directory)
-    return [{"claim": asdict(claim), "result": asdict(verify(claim, snapshot))}
-            for claim in claims]
+    directory = Path(directory)
+    check(directory)
+    document = json.loads((directory / "k8s_states.json").read_text(encoding="utf-8"))
+    captured = isinstance(document, dict) and any(k.startswith("kubectl ") for k in document)
+    snapshot = resources(document) if not captured else None
+    return [{"claim": asdict(c), "result": verify_text(c, document) if captured
+             else asdict(verify(c, snapshot))} for c in claims]
 
 def main():
     parser = argparse.ArgumentParser()
