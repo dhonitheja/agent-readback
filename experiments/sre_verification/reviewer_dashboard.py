@@ -9,6 +9,37 @@ from benchmark_annotation import load_claims, validate, write
 from benchmark_score import LABELS, ABSTAIN
 from freeze_development import verify
 
+def review_excerpts(doc,c):
+    """Show narrow source excerpts, never inferred verdicts or environment values."""
+    import re
+    if c["kind"]!="Pod": return []
+    ns=re.escape(c["namespace"]);name=re.escape(c["name"])
+    excerpts=[]
+    for command,value in doc.items():
+        if not isinstance(value,str) or not isinstance(command,str): continue
+        if re.fullmatch(r"kubectl get pods(?: [a-z0-9.-]+)? -n "+ns+r"(?: -o wide| --show-labels)?",command):
+            for line in value.splitlines():
+                fields=line.split()
+                if len(fields)>=5 and fields[0]==c["name"]:
+                    excerpts.append(command+"\\nNAME READY STATUS RESTARTS AGE (first five fields)\\n"+" ".join(fields[:5]))
+        elif re.fullmatch(r"kubectl describe pods? "+name+r" -n "+ns,command):
+            section=None;container=None;lines=[]
+            for line in value.splitlines():
+                if line and not line[0].isspace():
+                    section=line.strip() if line.strip() in ("Containers:","Init Containers:") else None
+                    container=None
+                elif section and re.fullmatch(r"  [a-z0-9.-]+:",line):
+                    container=line.strip()[:-1]
+                elif section and container==c.get("container") and container is not None:
+                    if re.fullmatch(r"    (?:State|Last State|Ready|Restart Count):\\s+[A-Za-z0-9]+",line) or re.fullmatch(r"      Reason:\\s+[A-Za-z0-9]+",line):
+                        lines.append(line)
+            if lines: excerpts.append(command+"\\nContainer: "+c["container"]+"\\n"+"\\n".join(lines))
+    return excerpts
+
+def export_rows(claims,saved,output):
+    rows=validate(claims,list(saved.values()))
+    write(output,[rows[k] for k in sorted(rows)])
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--claims",type=Path,required=True)
@@ -59,16 +90,7 @@ def main():
         progress.config(text=f"Claim {pos+1}/{len(keys)} | Saved {len(saved)} | {k[0]} {k[1]}")
         claimbox.config(state="normal");claimbox.delete("1.0","end");claimbox.insert("1.0",json.dumps(c,indent=2));claimbox.config(state="disabled")
         doc=json.loads((root/"sandbox"/ids[int(k[0][-1])-1]/"k8s_states.json").read_bytes())
-        # Narrow raw table excerpts only. No describe, YAML, logs or secrets.
-        import re
-        excerpts=[]
-        for command,value in doc.items():
-            if not isinstance(value,str) or not isinstance(command,str): continue
-            if not re.fullmatch(r"kubectl get pods(?: [a-z0-9.-]+)? -n "+re.escape(c["namespace"])+r"(?: -o wide| --show-labels)?",command): continue
-            for line in value.splitlines():
-                fields=line.split()
-                if len(fields)>=5 and fields[0]==c["name"]:
-                    excerpts.append(command+"\nNAME READY STATUS RESTARTS AGE (first five fields)\n"+" ".join(fields[:5]))
+        excerpts=review_excerpts(doc,c)
         evidence.config(state="normal");evidence.delete("1.0","end")
         evidence.insert("1.0","\n\n".join(excerpts) or "No matching table excerpt. Inspect permitted local capture separately. Absence here is not proof.")
         evidence.config(state="disabled")
@@ -97,8 +119,7 @@ def main():
         try:
             if not save(): return
             verify(root,freeze)
-            rows=validate(claims,list(saved.values()))
-            write(a.output,[rows[k] for k in sorted(rows)])
+            export_rows(claims,saved,a.output)
             messagebox.showinfo("Export","Completed annotation exported.")
             win.destroy()
         except Exception as exc: messagebox.showerror("Export",str(exc))
