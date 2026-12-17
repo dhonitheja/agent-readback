@@ -80,7 +80,18 @@ def main():
         keys[domain]=(a.host/"keys"/(domain+".pub")).read_bytes()
         records[domain]=issue(key,domain,value,MODEL,parent)
         parent=hashlib.sha256(canonical(records[domain])).hexdigest()
-    report,usage=infer(request,projection,att,records,keys)
+    failure=None
+    try:
+        report,usage=infer(request,projection,att,records,keys)
+        ids_selected=report["evidence_ids"]
+        if any(type(x) is not str for x in ids_selected) or len(set(ids_selected))!=len(ids_selected):
+            raise ValueError("Invalid selection")
+    except (OSError,http.client.HTTPException,RuntimeError,ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc:
+        # Authorization errors are OSError subclasses; never downgrade them.
+        if isinstance(exc,PermissionError): raise
+        failure=type(exc).__name__
+        report={"evidence_ids":[],"hypotheses":[]}
+        usage={"elapsed_seconds":None,"prompt_tokens":None,"output_tokens":None}
     verify(root,freeze)
     from grounded_renderer import render
     current,evidence=collect(case)
@@ -90,7 +101,7 @@ def main():
     from controlled_hypotheses import evaluate
     hypotheses=evaluate(report["hypotheses"],grounded["findings"])
     out={"mode":"local_diagnostic_development","model":MODEL,"usage":usage,"local_calls":1,"paid_api_calls":0,
-         "request_sha256":hashlib.sha256(request).hexdigest(),"model_report":report,"results":results,
+         "request_sha256":hashlib.sha256(request).hexdigest(),"model_report":report,"results":results,"inference_status":"fallback" if failure else "completed","inference_failure":failure,
          "hypotheses":hypotheses["accepted"],"rejected_hypotheses":hypotheses["rejected"],
          "root_cause":"not_established","summary_verified":False,"independent_accuracy":None}
     from fallback_recommendations import recommend
