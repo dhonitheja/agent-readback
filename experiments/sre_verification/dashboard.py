@@ -1,0 +1,56 @@
+"""Loopback-only development dashboard; no external model calls."""
+import json
+from pathlib import Path
+from collections import Counter
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, FileResponse
+from negative_pipeline import run_controls
+from incident_report import write_report
+
+app=FastAPI(title="Readback SRE local pilot",docs_url=None,redoc_url=None,openapi_url=None)
+ROOT=Path(__file__).resolve().parent
+DATA=ROOT/"data"
+
+@app.middleware("http")
+async def local_only(request:Request,call_next):
+    from fastapi.responses import JSONResponse
+    if request.headers.get("host") not in {"127.0.0.1:8766","localhost:8766"}:
+        return JSONResponse({"error":"Local host required"},status_code=403)
+    if request.method=="POST" and request.headers.get("origin") not in {"http://127.0.0.1:8766","http://localhost:8766"}:
+        return JSONResponse({"error":"Local origin required"},status_code=403)
+    response=await call_next(request)
+    response.headers["Cache-Control"]="no-store"
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["X-Frame-Options"]="DENY"
+    return response
+
+def case_path(i):
+    if i not in (1,2,3): raise HTTPException(404)
+    rows=json.loads((DATA/"vault"/"pilot_manifest.json").read_text(encoding="utf-8"))["cases"]
+    dev=[r for r in rows if r["split"]=="development"]
+    if len(dev)!=3: raise HTTPException(503,"Invalid development manifest")
+    key=dev[i-1]["opaque_id"]
+    if len(key)!=64 or any(c not in "0123456789abcdef" for c in key): raise HTTPException(503)
+    return DATA/"sandbox"/key
+
+@app.get("/",response_class=HTMLResponse)
+def home():
+    return (ROOT/"dashboard.html").read_text(encoding="utf-8")
+
+@app.post("/api/cases/{i}/run")
+def run(i:int):
+    out=run_controls(case_path(i))
+    write_report(out,DATA/"reports"/("case-"+str(i)))
+    return out
+
+@app.get("/api/cases/{i}/report/{fmt}")
+def download(i:int,fmt:str):
+    case_path(i)
+    if fmt not in ("html","json"): raise HTTPException(404)
+    path=DATA/"reports"/("case-"+str(i))/("report."+fmt)
+    if not path.is_file(): raise HTTPException(404,"Run investigation first")
+    return FileResponse(path,filename="readback-case-"+str(i)+"."+fmt)
+
+if __name__=="__main__":
+    import uvicorn
+    uvicorn.run(app,host="127.0.0.1",port=8766)
