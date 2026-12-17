@@ -18,6 +18,9 @@ class Budget:
         with closing(sqlite3.connect(self.path,timeout=30)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             total=db.execute("SELECT COALESCE(SUM(amount),0) FROM reservations").fetchone()[0]
+            existing=db.execute("SELECT amount FROM reservations WHERE id=?",(request_id,)).fetchone()
+            if existing is not None:
+                raise PermissionError("Request already reserved; do not resend")
             if total+maximum_cost>min(self.HARD_CAP,self.OPERATING_CAP):
                 raise PermissionError("Pilot budget exhausted")
             db.execute("INSERT INTO reservations VALUES (?,?)",(request_id,maximum_cost))
