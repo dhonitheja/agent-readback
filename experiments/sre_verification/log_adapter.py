@@ -1,4 +1,5 @@
 """Literal log evidence, not causal or temporal inference."""
+import re
 from claims import Verdict
 
 def verify_log(claim, document):
@@ -8,8 +9,11 @@ def verify_log(claim, document):
         return result(Verdict.NOT_VERIFIABLE)
     if claim.time_scope != "snapshot" or claim.uid or claim.container:
         return result(Verdict.INSUFFICIENT_TELEMETRY)
-    if not isinstance(claim.expected, str) or not claim.expected.strip():
-        raise ValueError("Nonempty literal required")
+    if not isinstance(claim.expected,str) or not 8<=len(claim.expected.strip())<=512 or "\n" in claim.expected or "\r" in claim.expected:
+        return result(Verdict.NOT_VERIFIABLE)
+    if "/" in claim.namespace or (claim.namespace!="capture" and "/" in claim.name):
+        return result(Verdict.NOT_VERIFIABLE)
+    pattern=re.compile(r"(?<!\w)"+re.escape(claim.expected)+r"(?!\w)")
     # Explicit stream key; no guessing service identity from substring.
     key = claim.name if claim.namespace == "capture" else claim.namespace + "/" + claim.name
     value = document.get(key) if isinstance(document, dict) else None
@@ -22,6 +26,6 @@ def verify_log(claim, document):
     evidence = [{"file": "logs.json", "stream": key, "entry": index, "line": n,
                  "matched_literal": claim.expected}
                 for index, entry in entries for n, line in enumerate(entry.splitlines(), 1)
-                if claim.expected in line]
+                if pattern.search(line)]
     # Absence from captured logs does not establish absence of an event.
-    return result(Verdict.VERIFIED if evidence else Verdict.INSUFFICIENT_TELEMETRY, evidence)
+    return result(Verdict.LITERAL_PRESENT if evidence else Verdict.INSUFFICIENT_TELEMETRY, evidence)
