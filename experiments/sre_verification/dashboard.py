@@ -62,17 +62,12 @@ def status():
 @app.get("/api/cases/{i}/review")
 def review(i:int):
     import hashlib
-    from secure_gateway import payload, approved_payload
+    from secure_gateway import payload
     case=case_path(i)
     data=payload(case)
-    audit=DATA/"vault"/"audit_findings.json"
-    record=DATA/"vault"/(case.name+".approval.json")
+    # Dashboard never receives host signing keys or grants external authorization.
     approved=False
-    try:
-        approved=approved_payload(case,audit,record)==data
-    except (PermissionError,OSError,ValueError,KeyError):
-        pass
-    return {"payload":json.loads(data),"sha256":hashlib.sha256(data).hexdigest(),"approved":approved,"approval_method":"Host CLI only; manual audit review required"}
+    return {"payload":json.loads(data),"sha256":hashlib.sha256(data).hexdigest(),"approved":approved,"approval_method":"Signed host authorization required; external calls disabled"}
 
 @app.get("/api/cases/{i}/diagnostics")
 def diagnostics(i:int):
