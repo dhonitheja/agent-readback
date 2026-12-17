@@ -50,3 +50,25 @@ el('groundedfile').onchange=async()=>{
  const button=add('button','Download imported JSON');button.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='readback-grounded-import.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  }catch(e){if(generation===groundedLoad){box.replaceChildren();box.textContent=e.message;}}
 };
+
+async function freshGrounded(compare){
+ const box=el('freshgrounded');box.textContent='Checking frozen capture…';busy(true);
+ el('deterministic').disabled=true;el('reverify').disabled=true;
+ try{
+ let body='null';
+ if(compare){const f=el('groundedfile').files[0];if(!f||f.size>262144)throw Error('Choose a report up to 256 KiB');body=await f.text();}
+ const i=el('case').value;
+ const out=await request('/api/cases/'+i+'/grounded',{method:'POST',headers:{'Content-Type':'application/json'},body});
+ const d=compare?out.fresh_report:out;box.replaceChildren();
+ function add(tag,value,parent=box){const n=document.createElement(tag);n.textContent=value;parent.append(n);return n;}
+ add('h3','Case '+i+' · Fresh deterministic investigation');
+ if(compare)add('p','Imported findings match: '+out.imported_findings_match+' · Checks match: '+out.imported_checks_match+' · Import origin not authenticated.');
+ add('p',d.grounded_report.verified_count+'/'+d.grounded_report.available_count+' projected signals verified · Metrics: '+d.grounded_report.metric_status+' · No model calls');
+ for(const f of d.grounded_report.findings){const detail=add('details','');add('summary',f.text,detail);add('pre',JSON.stringify(f.evidence,null,2),detail);}
+ for(const c of d.recommended_checks)add('p',c.recommended_check);
+ add('p','Root cause not established. Independent accuracy not established.');
+ }catch(e){box.textContent=e.message;}finally{busy(false);el('deterministic').disabled=false;el('reverify').disabled=false;}
+}
+el('deterministic').onclick=()=>freshGrounded(false);
+el('reverify').onclick=()=>freshGrounded(true);
+el('case').addEventListener('change',()=>el('freshgrounded').replaceChildren());
