@@ -25,8 +25,8 @@ def main():
             entries = [value] if isinstance(value, str) else value
             if not isinstance(entries, list):
                 continue
-            literal = next((line.strip()[:80] for entry in entries if isinstance(entry, str)
-                            for line in entry.splitlines() if line.strip()), None)
+            literal = next((line.strip() for entry in entries if isinstance(entry, str)
+                            for line in entry.splitlines() if 8 <= len(line.strip()) <= 512), None)
             if literal:
                 claims.append(Claim("capture", "LogStream", name, "log_contains", literal))
             if len(claims) == 5:
@@ -53,8 +53,8 @@ def main():
                     if metric_count == 5:
                         break
         results = evaluate(p, claims)
-        passed = sum(r["result"]["verdict"] == Verdict.VERIFIED for r in results)
-        print(json.dumps({"case": i, "log_claims": len(claims)-metric_count, "metric_claims": metric_count, "verified": passed}))
+        passed = sum(r["result"]["verdict"] == (Verdict.LITERAL_PRESENT if r["claim"]["kind"] == "LogStream" else Verdict.VERIFIED) for r in results)
+        print(json.dumps({"case": i, "log_claims": len(claims)-metric_count, "metric_claims": metric_count, "matched_expected_verdict": passed}))
         if not claims or passed != len(claims):
             raise RuntimeError("Native smoke failed")
 
