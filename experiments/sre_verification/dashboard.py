@@ -56,8 +56,17 @@ def download(i:int,fmt:str):
 def status():
     from budget_controller import Budget
     ledger=DATA/"vault"/"budget.db"
-    reserved=Budget(ledger).reserved() if ledger.exists() else 0
-    return {"reserved_microdollars":reserved,"operating_cap_microdollars":Budget.OPERATING_CAP,"hard_cap_microdollars":Budget.HARD_CAP,"external_models_enabled":False}
+    reserved=None
+    ledger_state="uninitialized"
+    if ledger.exists() or ledger.with_name(ledger.name+".initialized").exists():
+        try:
+            reserved=Budget(ledger).reserved()
+            ledger_state="ready"
+        except (PermissionError,OSError,ValueError):
+            ledger_state="blocked"
+    else:
+        reserved=0
+    return {"ledger_state":ledger_state,"reserved_microdollars":reserved,"operating_cap_microdollars":Budget.OPERATING_CAP,"hard_cap_microdollars":Budget.HARD_CAP,"external_models_enabled":False}
 
 @app.get("/api/cases/{i}/review")
 def review(i:int):
