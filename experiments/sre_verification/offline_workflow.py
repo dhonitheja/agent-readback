@@ -36,7 +36,7 @@ def prepare(case,audit,finding_ids,resolutions):
     return attestation,data,request,mapping
 
 def run(case,audit,finding_ids,resolutions,records,keys,ledger):
-    if not isinstance(ledger,AnchoredLedger): raise PermissionError("Authenticated host ledger required")
+    if not isinstance(ledger,AnchoredLedger) or ledger.anchor is None: raise PermissionError("Authenticated host ledger required")
     attestation,data,request,mapping=prepare(case,audit,finding_ids,resolutions)
     receipt=rehearse(data=data,telemetry_attestation=attestation,records=records,keys=keys,ledger=ledger)
     request_id=receipt["request_id"]
