@@ -79,6 +79,14 @@ def diagnostics(i:int):
     from diagnostics import inspect_case
     return inspect_case(case_path(i))
 
+@app.get("/api/cases/{i}/log-findings")
+def log_findings(i:int):
+    from sandbox import check
+    from log_findings import findings
+    case=case_path(i)
+    check(case)
+    return {"local_only":True,"findings":findings(json.loads((case/"logs.json").read_text(encoding="utf-8")))}
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8766)
