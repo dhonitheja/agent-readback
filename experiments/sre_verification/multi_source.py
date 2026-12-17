@@ -15,9 +15,10 @@ from diagnostic_evidence import collect, verify_signal
 from audit_dispositions import scan_canaries
 
 MODEL="qwen2.5:3b"
-PROMPT=("Select one to five relevant evidence IDs from the supplied signals. "
-        "Return only JSON with evidence_ids (list of strings) and hypotheses (list of strings). "
-        "Do not write a factual summary or copy numerical values. Hypotheses are unverified. Signals: ")
+PROMPT=("Select one to five relevant evidence IDs. Return JSON with evidence_ids and hypotheses. "
+        "Each hypothesis must contain only type and evidence_ids. Allowed types: "
+        "SERVICE_CONNECTIVITY_ISSUE, TIMEOUT_ISSUE, ERROR_SOURCE, METRIC_DEVIATION. "
+        "Use only matching positive signals. No free text. Signals: ")
 
 def build_request(projection):
     data=canonical(projection)
@@ -42,7 +43,7 @@ def infer(request,projection,att,records,keys):
     report=json.loads(env["response"])
     if not isinstance(report,dict) or set(report)!={"evidence_ids","hypotheses"}: raise ValueError("Invalid report")
     if not isinstance(report["evidence_ids"],list) or not 1<=len(report["evidence_ids"])<=5: raise ValueError("Invalid selection")
-    if not isinstance(report["hypotheses"],list) or len(report["hypotheses"])>10 or any(not isinstance(x,str) or len(x)>1000 for x in report["hypotheses"]): raise ValueError("Invalid hypotheses")
+    if not isinstance(report["hypotheses"],list) or len(report["hypotheses"])>10: raise ValueError("Invalid hypotheses")
     return report,{"elapsed_seconds":round(time.monotonic()-start,3),"prompt_tokens":env.get("prompt_eval_count"),"output_tokens":env.get("eval_count")}
 
 def main():
@@ -86,9 +87,11 @@ def main():
     if current!=projection: raise PermissionError("Diagnostic projection changed")
     grounded=render(report["evidence_ids"],current,evidence,lambda row:verify_signal(case,row))
     results=[{"claim":f["observation"],"result":{"verdict":"VERIFIED","evidence":f["evidence"]}} for f in grounded["findings"]]
+    from controlled_hypotheses import evaluate
+    hypotheses=evaluate(report["hypotheses"],grounded["findings"])
     out={"mode":"local_diagnostic_development","model":MODEL,"usage":usage,"local_calls":1,"paid_api_calls":0,
          "request_sha256":hashlib.sha256(request).hexdigest(),"model_report":report,"results":results,
-         "hypotheses":[{"text":h,"verdict":"UNSUPPORTED_CAUSAL_HYPOTHESIS"} for h in report["hypotheses"]],
+         "hypotheses":hypotheses["accepted"],"rejected_hypotheses":hypotheses["rejected"],
          "root_cause":"not_established","summary_verified":False,"independent_accuracy":None}
     out["grounded_report"]=grounded
     verify(root,freeze)
