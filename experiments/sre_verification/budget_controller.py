@@ -2,6 +2,7 @@
 Amounts are integer microdollars. Reservations are never automatically refunded.
 """
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 class Budget:
@@ -9,12 +10,12 @@ class Budget:
     OPERATING_CAP=27_000_000
     def __init__(self,path):
         self.path=Path(path)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS reservations (id TEXT PRIMARY KEY, amount INTEGER NOT NULL CHECK(amount>0))")
     def reserve(self,request_id,maximum_cost):
         if not isinstance(request_id,str) or not request_id or type(maximum_cost) is not int or maximum_cost<=0:
             raise ValueError("Invalid reservation")
-        with sqlite3.connect(self.path,timeout=30) as db:
+        with closing(sqlite3.connect(self.path,timeout=30)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             total=db.execute("SELECT COALESCE(SUM(amount),0) FROM reservations").fetchone()[0]
             if total+maximum_cost>min(self.HARD_CAP,self.OPERATING_CAP):
@@ -22,5 +23,5 @@ class Budget:
             db.execute("INSERT INTO reservations VALUES (?,?)",(request_id,maximum_cost))
             return total+maximum_cost
     def reserved(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             return db.execute("SELECT COALESCE(SUM(amount),0) FROM reservations").fetchone()[0]
