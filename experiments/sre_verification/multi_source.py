@@ -15,10 +15,9 @@ from diagnostic_evidence import collect, verify_signal
 from audit_dispositions import scan_canaries
 
 MODEL="qwen2.5:3b"
-PROMPT=("Review these captured diagnostic signals. Return JSON with summary, claims, hypotheses. "
-        "claims must copy id, kind, category, value for up to five important signals. "
-        "hypotheses must be a list of strings describing possible explanations, not established causes. "
-        "Keyword counts can overlap; metric flags are not proof of failure. Missing metrics are unknown. Signals: ")
+PROMPT=("Select one to five relevant evidence IDs from the supplied signals. "
+        "Return only JSON with evidence_ids (list of strings) and hypotheses (list of strings). "
+        "Do not write a factual summary or copy numerical values. Hypotheses are unverified. Signals: ")
 
 def build_request(projection):
     data=canonical(projection)
@@ -41,9 +40,8 @@ def infer(request,projection,att,records,keys):
     env=json.loads(raw)
     if env.get("done") is not True or env.get("done_reason")=="length": raise ValueError("Incomplete output")
     report=json.loads(env["response"])
-    if not isinstance(report,dict) or set(report)!={"summary","claims","hypotheses"}: raise ValueError("Invalid report")
-    if not isinstance(report["summary"],str) or len(report["summary"])>4000: raise ValueError("Invalid summary")
-    if not isinstance(report["claims"],list) or not 1<=len(report["claims"])<=20: raise ValueError("Invalid claims")
+    if not isinstance(report,dict) or set(report)!={"evidence_ids","hypotheses"}: raise ValueError("Invalid report")
+    if not isinstance(report["evidence_ids"],list) or not 1<=len(report["evidence_ids"])<=5: raise ValueError("Invalid selection")
     if not isinstance(report["hypotheses"],list) or len(report["hypotheses"])>10 or any(not isinstance(x,str) or len(x)>1000 for x in report["hypotheses"]): raise ValueError("Invalid hypotheses")
     return report,{"elapsed_seconds":round(time.monotonic()-start,3),"prompt_tokens":env.get("prompt_eval_count"),"output_tokens":env.get("eval_count")}
 
@@ -83,15 +81,16 @@ def main():
         parent=hashlib.sha256(canonical(records[domain])).hexdigest()
     report,usage=infer(request,projection,att,records,keys)
     verify(root,freeze)
-    results=[{"claim":c,"result":verify_signal(case,c)} for c in report["claims"]]
+    from grounded_renderer import render
+    current,evidence=collect(case)
+    if current!=projection: raise PermissionError("Diagnostic projection changed")
+    grounded=render(report["evidence_ids"],current,evidence,lambda row:verify_signal(case,row))
+    results=[{"claim":f["observation"],"result":{"verdict":"VERIFIED","evidence":f["evidence"]}} for f in grounded["findings"]]
     out={"mode":"local_diagnostic_development","model":MODEL,"usage":usage,"local_calls":1,"paid_api_calls":0,
          "request_sha256":hashlib.sha256(request).hexdigest(),"model_report":report,"results":results,
          "hypotheses":[{"text":h,"verdict":"UNSUPPORTED_CAUSAL_HYPOTHESIS"} for h in report["hypotheses"]],
          "root_cause":"not_established","summary_verified":False,"independent_accuracy":None}
-    from diagnostic_narrative import inspect
-    current,evidence=collect(case)
-    if current!=projection: raise PermissionError("Diagnostic projection changed")
-    out["narrative_review"]=inspect(report["summary"],current,evidence)
+    out["grounded_report"]=grounded
     verify(root,freeze)
     with a.output.open("x",encoding="utf-8") as f: json.dump(out,f,indent=2)
     print(json.dumps(out,indent=2))
