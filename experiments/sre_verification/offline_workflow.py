@@ -16,7 +16,13 @@ def prepare(case,audit,finding_ids,resolutions):
     case,audit=Path(case),Path(audit)
     check(case)
     before=fingerprint(case,audit)
-    validate_resolutions(finding_ids,resolutions)
+    rows=json.loads(audit.read_text(encoding="utf-8")).get(case.name)
+    if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+        raise PermissionError("Missing or malformed case audit")
+    actual_ids={hashlib.sha256(canonical(row)).hexdigest() for row in rows}
+    if set(finding_ids)!=actual_ids:
+        raise PermissionError("Audit finding mismatch")
+    validate_resolutions(actual_ids,resolutions)
     document=json.loads((case/"k8s_states.json").read_text(encoding="utf-8"))
     projected,mapping=project_with_mapping(document)
     data=canonical(projected)
@@ -26,7 +32,7 @@ def prepare(case,audit,finding_ids,resolutions):
     if isinstance(logs,dict): canaries.update(k for k in logs if isinstance(k,str) and k.strip())
     scan_canaries(request,canaries)
     if fingerprint(case,audit)!=before: raise PermissionError("Capture changed during preparation")
-    attestation=canonical({"fingerprint":before,"resolutions":resolutions,"finding_ids":sorted(finding_ids)})
+    attestation=canonical({"fingerprint":before,"resolutions":resolutions,"finding_ids":sorted(actual_ids)})
     return attestation,data,request,mapping
 
 def run(case,audit,finding_ids,resolutions,records,keys,ledger):
