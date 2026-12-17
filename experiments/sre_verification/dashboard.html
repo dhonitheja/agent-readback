@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Readback SRE | Local pilot</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui;background:#eef2f7;color:#17283b}header{background:#14283f;color:white;padding:24px 5%}header h1{margin:0}header p{color:#c4d3e3}main{max-width:1200px;margin:auto;padding:28px}.bar,.cards{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:20px;align-items:center}.card{flex:1;min-width:150px;background:white;padding:20px;border-radius:12px;border:1px solid #dbe3ed}.card strong{display:block;font-size:32px;margin-top:8px}button,select,a{font:inherit;padding:10px 15px;border-radius:7px}button{background:#174d82;color:white;border:0;cursor:pointer}button:disabled{opacity:.5}select{background:white;border:1px solid #aab9ca}a{color:#174d82}table{width:100%;border-collapse:collapse;background:white}td,th{padding:12px;text-align:left;border-bottom:1px solid #dbe3ed;vertical-align:top}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:600px}.VERIFIED{color:#087449;font-weight:bold}.CONTRADICTED{color:#b42318;font-weight:bold}.note{color:#526477}#status{min-height:24px}
+</style>
+<header><h1>Readback SRE</h1><p>Independent telemetry verification · Offline development pilot</p></header>
+<main><div class="bar"><label for="case">Development incident</label><select id="case"><option value="1">Case 1</option><option value="2">Case 2</option><option value="3">Case 3</option></select><button id="run">Run mock verification</button><a id="html" hidden>Export HTML</a><a id="json" hidden>Export JSON</a></div>
+<p class="note">Generated positive and negative controls, not independent AI accuracy. Evidence stays local. No external model calls.</p>
+<div class="cards"><div class="card">Claims<strong id="total">—</strong></div><div class="card">Verified<strong id="verified">—</strong></div><div class="card">Contradicted<strong id="contradicted">—</strong></div><div class="card">Other<strong id="other">—</strong></div></div>
+<p id="status" role="status"></p><table><thead><tr><th>Claim</th><th>Verdict</th><th>Evidence</th></tr></thead><tbody id="rows"></tbody></table></main>
+<script>
+const el=id=>document.getElementById(id);
+function reset(){el('rows').replaceChildren();for(const id of ['total','verified','contradicted','other'])el(id).textContent='—';el('html').hidden=true;el('json').hidden=true;el('status').textContent='';}
+el('case').onchange=reset;
+el('run').onclick=async()=>{reset();const i=el('case').value;el('run').disabled=true;el('case').disabled=true;el('status').textContent='Verifying local telemetry…';try{
+const r=await fetch('/api/cases/'+i+'/run',{method:'POST'});if(!r.ok)throw Error('Request failed: '+r.status);const out=await r.json();let v=0,c=0;
+for(const x of out.results){const tr=document.createElement('tr');const claim=document.createElement('td');claim.textContent=x.claim.namespace+'/'+x.claim.name+' · '+x.claim.predicate+' = '+x.claim.expected;const verdict=document.createElement('td');verdict.textContent=x.result.verdict;verdict.className=x.result.verdict;if(x.result.verdict==='VERIFIED')v++;if(x.result.verdict==='CONTRADICTED')c++;const evidence=document.createElement('td');const details=document.createElement('details');const summary=document.createElement('summary');summary.textContent='Inspect evidence';const pre=document.createElement('pre');pre.textContent=JSON.stringify(x.result,null,2);details.append(summary,pre);evidence.append(details);tr.append(claim,verdict,evidence);el('rows').append(tr);}
+el('total').textContent=out.results.length;el('verified').textContent=v;el('contradicted').textContent=c;el('other').textContent=out.results.length-v-c;for(const fmt of ['html','json']){el(fmt).href='/api/cases/'+i+'/report/'+fmt;el(fmt).hidden=false;}el('status').textContent='Verification complete.';
+}catch(e){el('status').textContent=e.message;}finally{el('run').disabled=false;el('case').disabled=false;}};
+</script></html>
