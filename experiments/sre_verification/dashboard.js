@@ -66,6 +66,26 @@ async function freshGrounded(compare){
  add('p',d.grounded_report.verified_count+'/'+d.grounded_report.available_count+' projected signals verified · Metrics: '+d.grounded_report.metric_status+' · No model calls');
  for(const f of d.grounded_report.findings){const detail=add('details','');add('summary',f.text,detail);add('pre',JSON.stringify(f.evidence,null,2),detail);}
  for(const c of d.recommended_checks)add('p',c.recommended_check);
+ const dep=d.dependency_analysis;
+ if(dep){
+ const g=dep.graph, corr=dep.correlation;
+ add('h3','Kubernetes dependency explorer');
+ add('p',g.nodes.length+' resources · '+g.edges.length+' structural relationships · '+g.ownership_conflicts+' conflicting text ownership records');
+ add('p',g.scope);
+ const filter=add('select','');filter.setAttribute('aria-label','Filter relationships by resource');
+ const all=document.createElement('option');all.value='';all.textContent='All resources';filter.append(all);
+ const names=new Map(g.nodes.map(n=>[n.id,n.namespace+'/'+n.kind+'/'+n.name]));
+ for(const n of g.nodes){const opt=document.createElement('option');opt.value=n.id;opt.textContent=names.get(n.id);filter.append(opt);}
+ const edges=add('div','');
+ function draw(){edges.replaceChildren();const visible=g.edges.filter(e=>!filter.value||e.from===filter.value||e.to===filter.value);
+ for(const e of visible){const detail=add('details','',edges);const title=add('summary',names.get(e.from)+' → '+names.get(e.to),detail);title.style.cssText='padding:8px;background:#eef2f7;border-radius:6px;margin:4px 0;cursor:pointer';add('p',e.type+' · '+e.strength,detail);add('pre',JSON.stringify(e.evidence,null,2),detail);}
+ if(!visible.length)add('p','No established relationships for this selection.',edges);}
+ filter.onchange=draw;draw();
+ add('h3','Diagnostic signal groups');
+ for(const s of corr.stream_groups)add('p',s.stream+' · '+s.signal_ids.join(', ')+' · resource identity not established');
+ add('p','Runtime dependencies, temporal correlation and blast radius: not established.');
+ const download=add('button','Download fresh investigation JSON');download.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='readback-case-'+i+'-investigation.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ }
  add('p','Root cause not established. Independent accuracy not established.');
  }catch(e){box.textContent=e.message;}finally{busy(false);el('deterministic').disabled=false;el('reverify').disabled=false;}
 }
