@@ -74,6 +74,11 @@ def review(i:int):
         pass
     return {"payload":json.loads(data),"sha256":hashlib.sha256(data).hexdigest(),"approved":approved,"approval_method":"Host CLI only; manual audit review required"}
 
+@app.get("/api/cases/{i}/diagnostics")
+def diagnostics(i:int):
+    from diagnostics import inspect_case
+    return inspect_case(case_path(i))
+
 if __name__=="__main__":
     import uvicorn
     uvicorn.run(app,host="127.0.0.1",port=8766)
