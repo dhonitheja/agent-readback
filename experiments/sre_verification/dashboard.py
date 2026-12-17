@@ -37,7 +37,7 @@ async def local_only(request:Request,call_next):
     response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["X-Frame-Options"]="DENY"
-    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["Referrer-Policy"]="same-origin"
     response.headers["Content-Security-Policy"]="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     return response
 
