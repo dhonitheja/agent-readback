@@ -1,6 +1,7 @@
 """Descriptive within-capture screening, not causal inference."""
 import csv
 import math
+import re
 from statistics import median
 from pathlib import Path
 from diagnostics import inspect_case
@@ -20,21 +21,31 @@ def screen_metrics(path):
         return {"status":"insufficient_samples","flags":[]}
     flags=[]
     evaluated=0
+    skipped=[]
     for field in fields:
         if field=="time": continue
-        try: values=[float(r[field]) for r in rows]
-        except (ValueError,TypeError,KeyError): continue
-        if not all(math.isfinite(v) for v in values): continue
+        try:
+            if not all(re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?",r[field] or "") for r in rows): raise ValueError()
+            values=[float(r[field]) for r in rows]
+            if not all(math.isfinite(v) and abs(v)<=1e150 for v in values): raise ValueError()
+        except (ValueError,TypeError,KeyError):
+            skipped.append({"series":field,"reason":"invalid_numeric"})
+            continue
+        if all(a<=b for a,b in zip(values,values[1:])) and len(set(values))>2:
+            skipped.append({"series":field,"reason":"monotonic_possible_counter"})
+            continue
         center=median(values)
         mad=median(abs(v-center) for v in values)
-        if mad<=0: continue
+        if mad<=0 and all(v==center for v in values):
+            skipped.append({"series":field,"reason":"constant"})
+            continue
         evaluated+=1
         for i,v in enumerate(values):
-            score=0.6745*abs(v-center)/mad
-            if math.isfinite(score) and score>3.5:
-                flags.append({"series":field,"value":v,"median":center,"score":score,"evidence":{"file":"metrics.csv","row":i+2,"column":field,"time":rows[i]["time"]}})
-    flags.sort(key=lambda x:-x["score"])
-    return {"status":"screened" if evaluated else "no_eligible_series","evaluated_series":evaluated,"flag_count":len(flags),"flags":flags[:30],"method":"Within-capture median/MAD; raw units; not a healthy baseline"}
+            score=0.6745*abs(v-center)/mad if mad>0 else None
+            if (mad==0 and v!=center) or (score is not None and math.isfinite(score) and score>3.5):
+                flags.append({"series":field,"value":v,"median":center,"score":score,"direction":"above" if v>center else "below","method":"MAD" if mad>0 else "constant_baseline_departure","evidence":{"file":"metrics.csv","row":i+2,"column":field,"time":rows[i]["time"]}})
+    flags.sort(key=lambda x:-(x["score"] or 0))
+    return {"status":"screened" if evaluated else "no_eligible_series","evaluated_series":evaluated,"skipped_series":skipped,"flag_count":len(flags),"flags":flags[:30],"method":"Within-capture median/MAD; raw units; not a healthy baseline"}
 
 def analyze(case):
     case=Path(case)
