@@ -21,7 +21,7 @@ def review_excerpts(doc,c):
             for line in value.splitlines():
                 fields=line.split()
                 if len(fields)>=5 and fields[0]==c["name"]:
-                    excerpts.append(command+"\\nNAME READY STATUS RESTARTS AGE (first five fields)\\n"+" ".join(fields[:5]))
+                    excerpts.append(command+"\nNAME READY STATUS RESTARTS AGE (first five fields)\n"+" ".join(fields[:5]))
         elif re.fullmatch(r"kubectl describe pods? "+name+r" -n "+ns,command):
             section=None;container=None;lines=[]
             for line in value.splitlines():
@@ -31,9 +31,9 @@ def review_excerpts(doc,c):
                 elif section and re.fullmatch(r"  [a-z0-9.-]+:",line):
                     container=line.strip()[:-1]
                 elif section and container==c.get("container") and container is not None:
-                    if re.fullmatch(r"    (?:State|Last State|Ready|Restart Count):\\s+[A-Za-z0-9]+",line) or re.fullmatch(r"      Reason:\\s+[A-Za-z0-9]+",line):
+                    if re.fullmatch(r"    (?:State|Last State|Ready|Restart Count):\s+[A-Za-z0-9]+",line) or re.fullmatch(r"      Reason:\s+[A-Za-z0-9]+",line):
                         lines.append(line)
-            if lines: excerpts.append(command+"\\nContainer: "+c["container"]+"\\n"+"\\n".join(lines))
+            if lines: excerpts.append(command+"\nContainer: "+c["container"]+"\n"+"\n".join(lines))
     return excerpts
 
 def export_rows(claims,saved,output):
