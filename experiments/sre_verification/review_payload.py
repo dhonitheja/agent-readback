@@ -27,12 +27,6 @@ def main():
     print(data.decode("utf-8"))
     print("Payload SHA256:",digest)
     if not args.approve: return
-    if not args.reviewer or not args.reviewer.strip(): p.error("Reviewer required")
-    print("Approve only after manually reviewing the case audit findings and exact projected payload.")
-    if input("Type the full payload SHA256 to approve: ").strip()!=digest: raise PermissionError("Approval cancelled")
-    if before!=fingerprint(case,audit) or data!=payload(case): raise PermissionError("Evidence changed")
-    record={"decision":"approved","reviewer":args.reviewer,"fingerprint":before,"payload_sha256":digest}
-    dest=vault/(key+".approval.json")
-    with dest.open("x",encoding="utf-8") as f: json.dump(record,f,indent=2)
-    print("Local approval recorded")
+    raise PermissionError("Legacy unsigned approvals disabled; signed host workflow required")
+
 if __name__=="__main__": main()
