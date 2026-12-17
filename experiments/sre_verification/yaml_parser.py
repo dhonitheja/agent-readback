@@ -4,7 +4,7 @@ import shlex
 def parse_yaml_captures(document):
     import yaml
     for command, output in document.items():
-        if not isinstance(output, str) or len(output) > 2_000_000:
+        if not isinstance(output, str) or len(output) > 262_144:
             continue
         try:
             args = shlex.split(command)
@@ -14,6 +14,19 @@ def parse_yaml_captures(document):
             continue
         if not ("-o=yaml" in args or "--output=yaml" in args or
                 any(args[i] in ("-o", "--output") and args[i+1] == "yaml" for i in range(len(args)-1))):
+            continue
+        # Conservative preflight: reject pathological flow nesting before PyYAML.
+        depth = 0
+        excessive = False
+        for char in output:
+            if char in "[{":
+                depth += 1
+                if depth > 64:
+                    excessive = True
+                    break
+            elif char in "]}":
+                depth = max(0, depth - 1)
+        if excessive or any(len(line)-len(line.lstrip(" ")) > 128 for line in output.splitlines()):
             continue
         # Reject aliases to avoid recursive/expanded resource graphs.
         try:
