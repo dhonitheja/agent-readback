@@ -28,7 +28,7 @@ class OfflineWorkflowTests(unittest.TestCase):
         self.audit.write_text(json.dumps({self.case.name:[finding]}))
         self.ids={hashlib.sha256(canonical(finding)).hexdigest()}
         self.resolutions={i:{"disposition":"false_positive","note":"Reviewed against synthetic fixture."} for i in self.ids}
-        self.ledger=AnchoredLedger.initialize(root/"ledger.db",b"k"*32)
+        self.ledger=AnchoredLedger.initialize(root/"ledger.db",b"k"*32,root/"checkpoint")
 
     def signed(self):
         att,data,request,_=prepare(self.case,self.audit,self.ids,self.resolutions)
