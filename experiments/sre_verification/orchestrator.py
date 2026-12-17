@@ -5,17 +5,14 @@ from collections import Counter
 from secure_gateway import payload
 from entity_mapping import mapping
 from investigator import investigate
-from claim_extractor import extract
-from report import evaluate
+from reliable_review import review
 
 def run(case):
     case=Path(case)
     projected=json.loads(payload(case))
     document=json.loads((case/"k8s_states.json").read_text(encoding="utf-8"))
     report=investigate(projected)
-    claims=extract(report,mapping(document))
-    results=evaluate(case,claims)
-    return {"mode":"mock","summary":report["summary"],"results":results}
+    return {"mode":"mock","summary":report["summary"],**review(case,report,mapping(document))}
 
 def verdict_counts(output):
     return Counter(x["result"]["verdict"] for x in output["results"])
