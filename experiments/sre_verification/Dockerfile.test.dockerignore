@@ -1,0 +1,9 @@
+**
+!*.py
+!tests/
+!tests/**/*.py
+!dashboard.html
+!dashboard.js
+!dashboard.css
+!requirements-test.txt
+!Dockerfile.test
