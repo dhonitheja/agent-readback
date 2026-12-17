@@ -46,6 +46,24 @@ def infer(request,projection,att,records,keys):
     if not isinstance(report["hypotheses"],list) or len(report["hypotheses"])>10: raise ValueError("Invalid hypotheses")
     return report,{"elapsed_seconds":round(time.monotonic()-start,3),"prompt_tokens":env.get("prompt_eval_count"),"output_tokens":env.get("eval_count")}
 
+def infer_or_fallback(request,projection,att,records,keys):
+    # Validate authorization outside the recoverable model boundary.
+    if request!=build_request(projection): raise PermissionError('Request mismatch')
+    verify_chain(records,keys,request,att,canonical(projection),MODEL)
+    failure=None
+    try:
+        report,usage=infer(request,projection,att,records,keys)
+        ids_selected=report["evidence_ids"]
+        if any(type(x) is not str for x in ids_selected) or len(set(ids_selected))!=len(ids_selected):
+            raise ValueError("Invalid selection")
+    except (OSError,http.client.HTTPException,RuntimeError,ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc:
+        # Authorization errors are OSError subclasses; never downgrade them.
+        if isinstance(exc,PermissionError): raise
+        failure=type(exc).__name__
+        report={"evidence_ids":[],"hypotheses":[]}
+        usage={"elapsed_seconds":None,"prompt_tokens":None,"output_tokens":None}
+    return report,usage,failure
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--case",type=int,choices=[1,2,3],required=True)
@@ -80,18 +98,7 @@ def main():
         keys[domain]=(a.host/"keys"/(domain+".pub")).read_bytes()
         records[domain]=issue(key,domain,value,MODEL,parent)
         parent=hashlib.sha256(canonical(records[domain])).hexdigest()
-    failure=None
-    try:
-        report,usage=infer(request,projection,att,records,keys)
-        ids_selected=report["evidence_ids"]
-        if any(type(x) is not str for x in ids_selected) or len(set(ids_selected))!=len(ids_selected):
-            raise ValueError("Invalid selection")
-    except (OSError,http.client.HTTPException,RuntimeError,ValueError,TypeError,KeyError,AttributeError,RecursionError) as exc:
-        # Authorization errors are OSError subclasses; never downgrade them.
-        if isinstance(exc,PermissionError): raise
-        failure=type(exc).__name__
-        report={"evidence_ids":[],"hypotheses":[]}
-        usage={"elapsed_seconds":None,"prompt_tokens":None,"output_tokens":None}
+    report,usage,failure=infer_or_fallback(request,projection,att,records,keys)
     verify(root,freeze)
     from grounded_renderer import render
     current,evidence=collect(case)
