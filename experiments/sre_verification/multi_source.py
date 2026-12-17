@@ -93,7 +93,9 @@ def main():
          "request_sha256":hashlib.sha256(request).hexdigest(),"model_report":report,"results":results,
          "hypotheses":hypotheses["accepted"],"rejected_hypotheses":hypotheses["rejected"],
          "root_cause":"not_established","summary_verified":False,"independent_accuracy":None}
+    from fallback_recommendations import recommend
     out["grounded_report"]=grounded
+    out["recommended_checks"]=recommend(grounded)
     verify(root,freeze)
     with a.output.open("x",encoding="utf-8") as f: json.dump(out,f,indent=2)
     print(json.dumps(out,indent=2))
