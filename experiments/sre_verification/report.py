@@ -11,6 +11,7 @@ from text_verifier import verify_text
 from log_adapter import verify_log
 from metrics_adapter import verify_metric
 from config_verifier import verify_config
+from ownership_verifier import verify_ownership
 from yaml_parser import parse_yaml_captures
 
 def evaluate(directory, claims):
@@ -23,10 +24,10 @@ def evaluate(directory, claims):
     config = None
     def route(c):
         nonlocal config
-        if c.kind == 'Service' and c.predicate == 'selects_pod':
+        if (c.kind, c.predicate) in {('Service','selects_pod'), ('Deployment','owns_pod')}:
             if config is None:
                 config = list(parse_yaml_captures(document)) if captured else []
-            return verify_config(c, config)
+            return verify_ownership(c, config) if c.kind == 'Deployment' else verify_config(c, config)
         if c.kind == "LogStream":
             return verify_log(c, logs)
         if c.kind == "MetricSeries":
