@@ -46,7 +46,14 @@ def evaluate(directory, claims):
         if c.kind == "MetricSeries":
             return verify_metric(c, directory / "metrics.csv")
         return verify_text(c, document) if captured else asdict(verify(c, snapshot))
-    return [{"claim": asdict(c), "result": route(c)} for c in claims]
+    results=[]
+    for c in claims:
+        result=route(c)
+        result["scope"]="metric_sample" if c.kind=="MetricSeries" else "at_capture"
+        result["observed_at"]=None
+        result["capture_time_status"]="not_established"
+        results.append({"claim":asdict(c),"result":result})
+    return results
 
 def main():
     parser = argparse.ArgumentParser()
