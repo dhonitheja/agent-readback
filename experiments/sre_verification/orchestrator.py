@@ -17,6 +17,9 @@ def run(case):
     results=evaluate(case,claims)
     return {"mode":"mock","summary":report["summary"],"results":results}
 
+def verdict_counts(output):
+    return Counter(x["result"]["verdict"] for x in output["results"])
+
 def main():
     root=Path("data")
     rows=json.loads((root/"vault"/"pilot_manifest.json").read_text(encoding="utf-8"))["cases"]
@@ -26,7 +29,7 @@ def main():
         key=r["opaque_id"]
         if len(key)!=64 or any(c not in "0123456789abcdef" for c in key): raise ValueError("Invalid case")
         output=run(root/"sandbox"/key)
-        counts=Counter(x["verdict"] for x in output["results"])
+        counts=verdict_counts(output)
         print("Development case",i,dict(counts))
         if not counts or set(counts)!={"VERIFIED"}: raise RuntimeError("Mock regression failed")
 if __name__=="__main__": main()
