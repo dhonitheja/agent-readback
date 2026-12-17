@@ -19,8 +19,16 @@ def parse_yaml_captures(document):
         try:
             if any(isinstance(t, (yaml.tokens.AliasToken, yaml.tokens.AnchorToken)) for t in yaml.scan(output)):
                 continue
+            depth = 0
+            for event in yaml.parse(output):
+                if isinstance(event, (yaml.events.SequenceStartEvent, yaml.events.MappingStartEvent)):
+                    depth += 1
+                    if depth > 64: break
+                elif isinstance(event, (yaml.events.SequenceEndEvent, yaml.events.MappingEndEvent)):
+                    depth -= 1
+            if depth > 64: continue
             parsed = yaml.safe_load(output)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, RecursionError):
             continue
         if not isinstance(parsed, dict):
             continue
