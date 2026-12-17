@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 from kubectl_parser import parse
 from sandbox import check
-from approval_gate import require_approval
 
 ENUMS={
  "phase":{"Pending","Running","Succeeded","Failed","Unknown"},
@@ -44,11 +43,14 @@ def payload(case):
     if not isinstance(doc,dict): raise ValueError("Unsupported capture")
     return json.dumps(project(doc),sort_keys=True,separators=(",",":")).encode("utf-8")
 
-def approved_payload(case,audit,record):
-    require_approval(case,audit,record)
-    data=payload(case)
-    approval=json.loads(Path(record).read_text(encoding="utf-8"))
-    if approval.get("payload_sha256")!=hashlib.sha256(data).hexdigest():
-        raise PermissionError("Exact projected payload approval required")
-    require_approval(case,audit,record)
-    return data
+def approved_payload(case,audit,record,*,manifest=None,integrity_key=None,approval_key=None,model=None):
+    """Host-only signed authorization; legacy records always fail closed."""
+    if any(v is None for v in (manifest,integrity_key,approval_key,model)):
+        raise PermissionError("Signed host authorization required")
+    from signed_authorization import verified_payload
+    try:
+        approval=json.loads(Path(record).read_text(encoding="utf-8"))
+        attestation=json.loads(Path(manifest).read_text(encoding="utf-8"))
+        return verified_payload(case,audit,attestation,approval,integrity_key,approval_key,model)
+    except (OSError,ValueError,TypeError,KeyError) as exc:
+        raise PermissionError("Invalid host authorization") from exc
