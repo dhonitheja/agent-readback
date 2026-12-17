@@ -18,7 +18,7 @@ ENUMS={
 }
 NUMERIC={"restart_count","pod_restart_count"}
 
-def project(document):
+def project_with_mapping(document):
     aliases={}
     rows=[]
     for o in parse(document):
@@ -32,7 +32,10 @@ def project(document):
         if key not in aliases: aliases[key]="entity_"+str(len(aliases)+1)
         row={"entity":aliases[key],"predicate":o.predicate,"value":v}
         if row not in rows: rows.append(row)
-    return {"schema":"restricted-observations-v1","observations":rows}
+    return {"schema":"restricted-observations-v1","observations":rows}, {alias:key for key,alias in aliases.items()}
+
+def project(document):
+    return project_with_mapping(document)[0]
 
 def payload(case):
     case=Path(case)
