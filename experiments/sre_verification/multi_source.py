@@ -88,6 +88,10 @@ def main():
          "request_sha256":hashlib.sha256(request).hexdigest(),"model_report":report,"results":results,
          "hypotheses":[{"text":h,"verdict":"UNSUPPORTED_CAUSAL_HYPOTHESIS"} for h in report["hypotheses"]],
          "root_cause":"not_established","summary_verified":False,"independent_accuracy":None}
+    from diagnostic_narrative import inspect
+    current,evidence=collect(case)
+    if current!=projection: raise PermissionError("Diagnostic projection changed")
+    out["narrative_review"]=inspect(report["summary"],current,evidence)
     verify(root,freeze)
     with a.output.open("x",encoding="utf-8") as f: json.dump(out,f,indent=2)
     print(json.dumps(out,indent=2))
