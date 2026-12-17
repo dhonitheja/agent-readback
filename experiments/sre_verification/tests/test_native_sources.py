@@ -7,14 +7,14 @@ from metrics_adapter import verify_metric
 
 class NativeTests(unittest.TestCase):
     def test_previous_stream(self):
-        c = Claim("capture", "LogStream", "nacos.previous", "log_contains", "timeout")
-        self.assertEqual(verify_log(c, {"nacos": "timeout", "nacos.previous": "ready"})["verdict"], Verdict.INSUFFICIENT_TELEMETRY)
-        self.assertEqual(verify_log(c, {"nacos.previous": "timeout"})["verdict"], Verdict.VERIFIED)
+        c = Claim("capture", "LogStream", "nacos.previous", "log_contains", "request timeout")
+        self.assertEqual(verify_log(c, {"nacos": "request timeout", "nacos.previous": "ready"})["verdict"], Verdict.INSUFFICIENT_TELEMETRY)
+        self.assertEqual(verify_log(c, {"nacos.previous": "request timeout"})["verdict"], Verdict.LITERAL_PRESENT)
 
     def test_native_list(self):
-        c = Claim("capture", "LogStream", "adservice", "log_contains", "timeout")
-        r = verify_log(c, {"adservice": ["ready", "timeout"]})
-        self.assertEqual(r["verdict"], Verdict.VERIFIED)
+        c = Claim("capture", "LogStream", "adservice", "log_contains", "request timeout")
+        r = verify_log(c, {"adservice": ["ready", "request timeout"]})
+        self.assertEqual(r["verdict"], Verdict.LITERAL_PRESENT)
         self.assertEqual(r["evidence"][0]["entry"], 1)
 
     def test_wide(self):
