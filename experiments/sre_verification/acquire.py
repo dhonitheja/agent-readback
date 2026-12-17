@@ -73,6 +73,8 @@ def main():
                         "split": "development" if i in DEV else "held_out",
                         "files": json.loads((target / "manifest.json").read_text())})
     (vault / "pilot_manifest.json").write_text(json.dumps({"revision": revision, "cases": records}, indent=2))
+    from isolate_holdout import isolate
+    isolate(root)
     print("Staged ten cases; NOT cleared for model use. Audit telemetry and caches first.")
 
 if __name__ == "__main__":
