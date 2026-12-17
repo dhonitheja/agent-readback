@@ -19,3 +19,34 @@ el('analyze').onclick=async()=>{busy(true);const box=el('analysisresults');box.t
 el('importreview').onclick=async()=>{busy(true);el('importreview').disabled=true;try{const out=await request('/api/cases/'+el('case').value+'/import-review',{method:'POST',headers:{'Content-Type':'application/json'},body:el('importtext').value});const box=el('importresult');box.replaceChildren();const counts={};for(const row of out.results){const v=row.result.verdict;counts[v]=(counts[v]||0)+1;}const heading=document.createElement('h3');heading.textContent=out.submitted_claims+' submitted claims · '+Object.entries(counts).map(([k,v])=>k+': '+v).join(' · ');box.append(heading);const note=document.createElement('p');note.textContent='Narrative: '+out.narrative_status+' · Report not certified · External calls: '+out.external_calls;box.append(note);for(const row of out.results){const details=document.createElement('details');const title=document.createElement('summary');title.textContent=(row.claim?row.claim.name+' · '+row.claim.predicate+' = '+row.claim.expected:'Invalid claim '+row.index)+' — '+row.result.verdict;title.className=row.result.verdict;const pre=document.createElement('pre');pre.textContent=JSON.stringify(row.result,null,2);details.append(title,pre);box.append(details);}const button=document.createElement('button');button.textContent='Download review JSON';button.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='readback-import-review.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};box.append(button);}catch(e){el('importresult').textContent=e.message;}finally{busy(false);el('importreview').disabled=false;}};
 
 el('llmfile').onchange=async()=>{const box=el('llmresult');box.replaceChildren();try{const f=el('llmfile').files[0];if(!f)return;if(f.size>4000000)throw Error('Result too large');const d=JSON.parse(await f.text());if(d.mode!=='local_llm_development'||!Array.isArray(d.review?.results))throw Error('Invalid local result');function add(tag,value,parent=box){const n=document.createElement(tag);n.textContent=value;parent.append(n);return n;}add('h3',d.model+' · '+d.usage.elapsed_seconds+' seconds');add('p','Tokens: '+d.usage.prompt_tokens+' input / '+d.usage.output_tokens+' output');add('p','Imported model summary (not certified): '+d.model_report.summary);for(const r of d.review.results){const detail=add('details','');add('summary',(r.claim?.name||'Invalid claim')+' · '+r.result.verdict,detail);add('pre',JSON.stringify(r.result,null,2),detail);}const n=d.review.narrative_review;if(n){add('h3','Narrative grammar coverage: '+n.recognized_clauses+'/'+n.total_clauses);for(const a of n.assertions){const detail=add('details','');add('summary',a.text+' — '+a.status,detail);add('pre',JSON.stringify(a.results,null,2),detail);}add('p',n.limitation);}add('p','Independent accuracy not established. Imported file is not authenticated.');}catch(e){box.textContent=e.message;}};
+
+let groundedLoad=0;
+el('groundedfile').onchange=async()=>{
+ const generation=++groundedLoad, box=el('groundedresult');box.replaceChildren();
+ try{
+ const f=el('groundedfile').files[0];if(!f)return;
+ if(f.size>4000000)throw Error('Result too large');
+ const d=JSON.parse(await f.text());if(generation!==groundedLoad)return;
+ const g=d.grounded_report;
+ if(d.mode!=='local_diagnostic_development'||!g||!Array.isArray(g.findings)||!Array.isArray(g.model_selected_ids)||!Array.isArray(d.recommended_checks)||!Array.isArray(d.rejected_hypotheses)||!Array.isArray(d.hypotheses))throw Error('Expected V5 grounded diagnostic result');
+ function add(tag,value,parent=box){const n=document.createElement(tag);n.textContent=String(value);parent.append(n);return n;}
+ add('h3',f.name+' · Imported report (untrusted)');
+ add('p','Reported model: '+d.model+' · '+d.usage?.elapsed_seconds+' s · '+d.usage?.prompt_tokens+' input / '+d.usage?.output_tokens+' output tokens');
+ add('p','Reported coverage: '+g.verified_count+'/'+g.available_count+' projected signals · Metrics: '+g.metric_status);
+ add('p','Root cause not certified by this viewer. Independent accuracy not established.');
+ add('h3','Reported verified findings');
+ for(const finding of g.findings){
+ const o=finding.observation, detail=add('details','');
+ add('summary',o.id+' · '+o.category+' · '+o.value+' · '+(g.model_selected_ids.includes(o.id)?'AI selected':'Automatically included'),detail);
+ add('p',finding.text,detail);add('pre',JSON.stringify(finding.evidence,null,2),detail);
+ }
+ add('h3','Rejected AI hypotheses ('+d.rejected_hypotheses.length+')');
+ for(const h of d.rejected_hypotheses)add('p','Proposal '+h.index+': '+h.reason);
+ add('h3','Accepted proposals — unverified hypotheses');
+ for(const h of d.hypotheses)add('p',h.text+' · '+JSON.stringify(h.evidence_ids));
+ add('h3','Suggested investigation checks — not executed');
+ for(const check of d.recommended_checks){add('p',check.recommended_check+' · '+(check.evidence_ids.join(', ')||'Coverage warning'));}
+ add('p',g.scope);
+ const button=add('button','Download imported JSON');button.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='readback-grounded-import.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ }catch(e){if(generation===groundedLoad){box.replaceChildren();box.textContent=e.message;}}
+};
