@@ -10,6 +10,20 @@ from benchmark_score import score,index
 def read(path):
     return json.loads(path.read_bytes())
 
+def performance(rows):
+    import math
+    completed=[r for r in rows if r["status"]=="completed"]
+    def valid(v): return type(v) in (int,float) and math.isfinite(v) and v>=0
+    times=sorted(r["elapsed_seconds"] for r in completed if valid(r.get("elapsed_seconds")))
+    result={"completed":len(completed),"latency_samples":len(times),
+            "mean_seconds":sum(times)/len(times) if times else None,
+            "p95_seconds":times[math.ceil(.95*len(times))-1] if times else None}
+    for field in ("prompt_tokens","output_tokens"):
+        values=[r[field] for r in completed if type(r.get(field)) is int and r[field]>=0]
+        result[field+"_total"]=sum(values) if values else None
+        result[field+"_samples"]=len(values)
+    return result
+
 def evaluate(rows,sha,first,second,oracle,predictions,judge,usage,resamples=10000):
     claims=index(manifest(rows),("incident","claim_id","claim_text"))
     a=validate(claims,first); b=validate(claims,second); gold=validate(claims,oracle)
@@ -27,6 +41,7 @@ def evaluate(rows,sha,first,second,oracle,predictions,judge,usage,resamples=1000
     result["claims_sha256"]=sha
     result["model"]=usage["model"]
     result["coverage"]={s:sum(v==s for v in statuses.values()) for s in ("completed","outside_projection","inference_failed")}
+    result["judge_performance"]=performance(usage["rows"])
     result["gates"]={
         "all_inference_completed":all(v=="completed" for v in statuses.values()),
         "human_agreement":result["human_agreement"]["cohen_kappa"] is not None and result["human_agreement"]["cohen_kappa"]>=.70,
