@@ -128,3 +128,43 @@ async function freshGrounded(compare){
 el('deterministic').onclick=()=>freshGrounded(false);
 el('reverify').onclick=()=>freshGrounded(true);
 el('case').addEventListener('change',()=>el('freshgrounded').replaceChildren());
+
+let benchmarkGeneration=0;
+el('benchmarkfile').onchange=async()=>{
+ const generation=++benchmarkGeneration,box=el('benchmarkresult');box.textContent='No measured report loaded.';
+ try{
+ const f=el('benchmarkfile').files[0];if(!f)return;
+ if(f.size>2000000)throw Error('Report too large');
+ const d=JSON.parse(await f.text());if(generation!==benchmarkGeneration)return;
+ const labels=['VERIFIED','CONTRADICTED','UNSUPPORTED'];
+ const metrics=['macro_f1','false_flag_rate','false_verified_rate','abstention_rate'];
+ const valid=v=>v===null||(typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1);
+ const count=v=>Number.isSafeInteger(v)&&v>=0;
+ if(d.decision!=='not_established'||!count(d.claims)||!count(d.incidents)||!d.coverage||!d.gates||!d.human_agreement)throw Error('Expected development benchmark report');
+ for(const m of [d.verifier,d.judge]){
+ if(!m||!metrics.every(k=>valid(m[k]))||!labels.every(k=>m.per_class?.[k]&&['precision','recall','f1'].every(x=>valid(m.per_class[k][x]))&&count(m.per_class[k].support))||!Array.isArray(m.confusion)||m.confusion.length>49||!m.confusion.every(r=>typeof r.oracle==='string'&&typeof r.prediction==='string'&&count(r.count)))throw Error('Invalid benchmark metrics');
+ }
+ box.replaceChildren();
+ function add(tag,value,parent=box){const n=document.createElement(tag);n.textContent=String(value);parent.append(n);return n;}
+ function pct(v){return valid(v)&&v!==null?(100*v).toFixed(1)+'%':'Not available';}
+ function table(headers,rows){const t=add('table','');const head=add('tr','',add('thead','',t));headers.forEach(v=>add('th',v,head));const body=add('tbody','',t);for(const row of rows){const tr=add('tr','',body);row.forEach(v=>add('td',v,tr));}}
+ add('h3','Imported development results — unverified provenance');
+ add('p',d.claims+' claims · '+d.incidents+' incidents · '+d.model);
+ add('p','Restricted Pod comparison, not full Readback verifier. Acceptance not established.');
+ for(const [name,m] of [['Deterministic rules',d.verifier],['Local LLM judge',d.judge]]){
+ add('h3',name+' — macro F1 '+pct(m.macro_f1));
+ if(m.macro_f1!==null){const bar=add('progress','');bar.max=1;bar.value=m.macro_f1;bar.setAttribute('aria-label',name+' macro F1');}
+ }
+ table(['Metric','Rules','LLM'],metrics.map(k=>[k.replaceAll('_',' '),pct(d.verifier[k]),pct(d.judge[k])]));
+ for(const [name,m] of [['Rules',d.verifier],['LLM',d.judge]]){
+ add('h3',name+' per-class results');table(['Class','Precision','Recall','F1','Support'],labels.map(k=>[k,pct(m.per_class[k].precision),pct(m.per_class[k].recall),pct(m.per_class[k].f1),m.per_class[k].support]));
+ add('h3',name+' confusion counts');table(['Oracle','Prediction','Count'],m.confusion.map(r=>[r.oracle,r.prediction,r.count]));
+ }
+ add('h3','Agreement and coverage');
+ add('p','Cohen kappa: '+(typeof d.human_agreement.cohen_kappa==='number'?d.human_agreement.cohen_kappa.toFixed(3):'Not available'));
+ table(['Coverage','Count'],['completed','outside_projection','inference_failed'].map(k=>[k,count(d.coverage[k])?d.coverage[k]:'Not available']));
+ add('h3','Acceptance prerequisites');
+ table(['Gate','Reported status'],Object.entries(d.gates).map(([k,v])=>[k,v===true?'Reported met':'Not established']));
+ add('p','Latency and token totals are not included in this scoring report. No external calls are made by this viewer.');
+ }catch(e){if(generation===benchmarkGeneration){box.replaceChildren();box.textContent=e.message;}}
+};
