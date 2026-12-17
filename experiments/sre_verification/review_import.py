@@ -6,7 +6,7 @@ from freeze_development import verify
 from secure_gateway import project_with_mapping
 from reliable_review import review
 
-def review_file(root,index,source):
+def review_bytes(root,index,raw):
     root=Path(root).resolve()
     verify(root,root/"vault"/"development-freeze.json")
     rows=json.loads((root/"vault"/"pilot_manifest.json").read_text(encoding="utf-8"))["cases"]
@@ -14,7 +14,6 @@ def review_file(root,index,source):
     if type(index) is not int or index not in (1,2,3) or len(dev)!=3:
         raise PermissionError("Development case required")
     case=root/"sandbox"/dev[index-1]["opaque_id"]
-    with Path(source).open("rb") as f: raw=f.read(262145)
     if len(raw)>262144: raise ValueError("Report too large")
     report=json.loads(raw)
     if not isinstance(report,dict): raise ValueError("Expected report object")
@@ -23,6 +22,10 @@ def review_file(root,index,source):
     result=review(case,report,aliases)
     verify(root,root/"vault"/"development-freeze.json")
     return {"mode":"imported_structured_report","external_calls":0,**result}
+
+def review_file(root,index,source):
+    with Path(source).open("rb") as f: raw=f.read(262145)
+    return review_bytes(root,index,raw)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
