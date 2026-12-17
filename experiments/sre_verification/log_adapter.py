@@ -11,7 +11,7 @@ def verify_log(claim, document):
     if not isinstance(claim.expected, str) or not claim.expected.strip():
         raise ValueError("Nonempty literal required")
     # Explicit stream key; no guessing service identity from substring.
-    key = claim.namespace + "/" + claim.name
+    key = claim.name if claim.namespace == "capture" else claim.namespace + "/" + claim.name
     value = document.get(key) if isinstance(document, dict) else None
     if isinstance(value, str):
         entries = [(None, value)]
