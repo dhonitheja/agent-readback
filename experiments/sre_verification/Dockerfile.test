@@ -1,0 +1,9 @@
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends tk-dev && rm -rf /var/lib/apt/lists/*
+COPY requirements-test.txt /app/
+RUN python -m pip install --no-cache-dir -r requirements-test.txt && python -c 'import tkinter'
+COPY . /app/
+ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+USER 65532:65532
+ENTRYPOINT ["python", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"]
