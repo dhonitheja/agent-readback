@@ -1,0 +1,6 @@
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install --no-cache-dir PyYAML==6.0.2
+COPY *.py /app/
+USER 65532:65532
+ENTRYPOINT ["python","-B","-c","import json; from negative_pipeline import run_controls; print(json.dumps(run_controls('/sandbox'),default=lambda x:x.value))"]
