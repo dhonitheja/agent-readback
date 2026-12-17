@@ -3,7 +3,7 @@ import argparse
 import json
 from dataclasses import asdict
 from pathlib import Path
-from claims import Claim
+from claims import Claim, Verdict
 from sandbox import check
 from telemetry import resources
 from verifier import verify
@@ -26,10 +26,17 @@ def evaluate(directory, claims):
     owners = None
     def route(c):
         nonlocal config, owners
+        if c.time_scope != 'snapshot' and c.kind != 'MetricSeries':
+            return {'verdict': Verdict.INSUFFICIENT_TELEMETRY, 'evidence': [], 'reason': 'Capture does not establish requested time scope'}
         if c.kind == 'Deployment' and c.predicate == 'owns_pod_by_name':
             if owners is None:
                 owners = parse_owners(document) if captured else {}
-            return verify_name_ownership(c, owners)
+            result = verify_name_ownership(c, owners)
+            if result['verdict'] in (Verdict.VERIFIED, Verdict.CONTRADICTED):
+                result['name_consistency'] = result['verdict'].value
+                result['verdict'] = Verdict.INSUFFICIENT_TELEMETRY
+                result['reason'] = 'Name-backed relationship lacks UID evidence'
+            return result
         if (c.kind, c.predicate) in {('Service','selects_pod'), ('Deployment','owns_pod')}:
             if config is None:
                 config = list(parse_yaml_captures(document)) if captured else []
