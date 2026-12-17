@@ -8,6 +8,8 @@ def render(selection, projection, evidence, verify):
     if len(set(selection))!=len(selection): raise ValueError("Duplicate selection")
     findings=[]; rejected=[]
     for ref in selection:
+        if ref not in registry: rejected.append({"id":ref,"reason":"unknown evidence ID"})
+    for ref in registry:
         if ref not in registry:
             rejected.append({"id":ref,"reason":"unknown evidence ID"}); continue
         row=registry[ref]
@@ -23,6 +25,6 @@ def render(selection, projection, evidence, verify):
         findings.append({"observation":row,"text":sentence,"evidence":result["evidence"]})
     return {"findings":findings,"rejected":rejected,
             "summary":" ".join(x["text"] for x in findings) or "No selected findings verified.",
-            "metric_status":projection["metric_status"],"root_cause":"not_established",
+            "model_selected_ids":selection,"available_count":len(registry),"verified_count":len(findings),"coverage_complete":len(findings)==len(registry),"metric_status":projection["metric_status"],"root_cause":"not_established",
             "scope":"Selected captured signals only; keyword matches may overlap; not a complete incident diagnosis.",
             "report_verified":False}
