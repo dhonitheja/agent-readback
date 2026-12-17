@@ -20,7 +20,7 @@ class GatewayTests(unittest.TestCase):
             (raw/"alert.json").write_text("{}")
             case=stage(raw.parent,root/"sandbox","test",b"salt")
             audit=root/"audit.json"
-            audit.write_text("{}")
+            audit.write_text(json.dumps({case.name:[]}))
             record=root/"approval.json"
             data=payload(case)
             self.assertNotIn(b"private",data)
@@ -31,6 +31,15 @@ class GatewayTests(unittest.TestCase):
             with self.assertRaises(PermissionError): approved_payload(case,audit,record)
             obj["payload_sha256"]=hashlib.sha256(data).hexdigest()
             record.write_text(json.dumps(obj))
-            self.assertEqual(approved_payload(case,audit,record),data)
-            audit.write_text('{"changed":true}')
             with self.assertRaises(PermissionError): approved_payload(case,audit,record)
+            from signed_authorization import attest, authorize
+            ik,ak=b"i"*32,b"a"*32
+            manifest=root/"attestation.json"
+            signed=attest(case,audit,ik)
+            manifest.write_text(json.dumps(signed))
+            record.write_text(json.dumps(authorize(case,audit,signed,ik,ak,"test","mock-model",{})))
+            opts=dict(manifest=manifest,integrity_key=ik,approval_key=ak,model="mock-model")
+            self.assertEqual(approved_payload(case,audit,record,**opts),data)
+            with self.assertRaises(PermissionError): approved_payload(case,audit,record,**dict(opts,model="other"))
+            audit.write_text('{"changed":true}')
+            with self.assertRaises(PermissionError): approved_payload(case,audit,record,**opts)
