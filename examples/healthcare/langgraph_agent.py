@@ -26,12 +26,14 @@ from __future__ import annotations
 
 import argparse
 import functools
+import inspect
 import random
 import threading
 import tempfile
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any, Callable, TypedDict
+from typing import Annotated, Any, Callable, Iterator, TypedDict
 
 import httpx
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
@@ -55,59 +57,103 @@ class State(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
 
 
-def claim_makers(reader: httpx.Client) -> dict[str, Callable[..., Claim]]:
-    """Map each write tool's arguments to the claim that must hold if it worked.
+def patient_of(reader: httpx.Client, appointment_id: str) -> str | None:
+    """The patient on an appointment, read through the verifier's client, never the agent's."""
+    try:
+        response = reader.get(f"Appointment/{appointment_id}")
+        response.raise_for_status()
+        return next(
+            p["actor"]["reference"] for p in response.json()["participant"]
+            if p["actor"]["reference"].startswith("Patient/")
+        )
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
+        return None
 
-    Reschedule and cancel only name an appointment id, so the patient is looked
-    up through the verifier's own read client, never through the agent. If that
-    lookup fails, the claim omits the patient: the tool still runs (Readback
-    observes, it does not block) and the verdict is logged as `unverified`.
+
+# Each write tool's arguments -> the claim that must hold if it worked. `patient` is
+# the patient the call is about: the agent's own argument for a booking, or the one
+# looked up for a reschedule or cancel. When that lookup fails the claim omits the
+# patient: the tool still runs (Readback observes, it does not block) and the
+# verdict is logged as `unverified`.
+CLAIMS: dict[str, Callable[..., Claim]] = {
+    "book_appointment": lambda *, patient, practitioner, start, end: Claim(
+        "fhir.appointment.create", "",
+        {"patient": patient, "practitioner": practitioner, "start": start, "end": end, "status": "booked"},
+    ),
+    "reschedule_appointment": lambda *, patient, appointment_id, start, end: Claim(
+        "fhir.appointment.update", "",
+        {"id": appointment_id, **({"patient": patient} if patient else {}), "start": start, "end": end},
+    ),
+    "cancel_appointment": lambda *, patient, appointment_id: Claim(
+        "fhir.appointment.cancel", "", {"id": appointment_id, **({"patient": patient} if patient else {})},
+    ),
+}
+
+
+class PatientLocks:
+    """One lock per patient, so tool calls for different patients run at the same time.
+
+    ToolNode runs a reply's tool calls in parallel threads. Two overlapping
+    snapshot/write/read-back windows for one patient would each report the other's
+    write as an extra effect, so a patient's whole cycle runs alone. Calls for other
+    patients read and write disjoint records and can overlap freely. A call whose
+    patient is unknown (`None`) can't say whose records it touches, so it waits for
+    every patient and holds them all; while it waits, new calls queue behind it.
+    No per-patient state outlives a call, so the set never grows with patient count.
     """
 
-    def patient_of(appointment_id: str) -> dict[str, str]:
-        try:
-            response = reader.get(f"Appointment/{appointment_id}")
-            response.raise_for_status()
-            return {"patient": next(
-                p["actor"]["reference"] for p in response.json()["participant"]
-                if p["actor"]["reference"].startswith("Patient/")
-            )}
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, StopIteration):
-            return {}
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._busy: set[str] = set()
+        self._everyone = False  # an unknown-patient call is running
+        self._everyone_waiting = 0
 
-    return {
-        "book_appointment": lambda patient, practitioner, start, end: Claim(
-            "fhir.appointment.create", "",
-            {"patient": patient, "practitioner": practitioner, "start": start, "end": end, "status": "booked"},
-        ),
-        "reschedule_appointment": lambda appointment_id, start, end: Claim(
-            "fhir.appointment.update", "",
-            {"id": appointment_id, **patient_of(appointment_id), "start": start, "end": end},
-        ),
-        "cancel_appointment": lambda appointment_id: Claim(
-            "fhir.appointment.cancel", "", {"id": appointment_id, **patient_of(appointment_id)},
-        ),
-    }
+    @contextmanager
+    def hold(self, patient: str | None) -> Iterator[None]:
+        with self._changed:
+            if patient is None:
+                self._everyone_waiting += 1
+                try:
+                    self._changed.wait_for(lambda: not self._everyone and not self._busy)
+                finally:
+                    self._everyone_waiting -= 1
+                self._everyone = True
+            else:
+                self._changed.wait_for(
+                    lambda: not self._everyone and not self._everyone_waiting and patient not in self._busy
+                )
+                self._busy.add(patient)
+        try:
+            yield
+        finally:
+            with self._changed:
+                if patient is None:
+                    self._everyone = False
+                else:
+                    self._busy.discard(patient)
+                self._changed.notify_all()
 
 
 def build_tools(
     agent_client: httpx.Client, verifier_client: httpx.Client, log: EvidenceLog | None,
-    on_verdict: list[Callable[[Verdict], None]],
+    on_verdict: list[Callable[[Verdict], None]], locks: PatientLocks | None = None,
 ) -> list[StructuredTool]:
     raw = make_tools(agent_client)
-    makers = claim_makers(verifier_client)
     verifier = FhirAppointmentVerifier(verifier_client)
-    # ToolNode runs a reply's tool calls in parallel threads. Two overlapping
-    # snapshot/write/read-back windows for one patient would each report the
-    # other's write as an extra effect, so each whole cycle runs under one lock.
-    # ponytail: one global lock serializes all writes; per-patient locks if throughput matters.
-    lock = threading.Lock()
+    locks = locks or PatientLocks()
 
-    def serialized(fn: Callable[..., Any]) -> Callable[..., Any]:
+    def checked(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+        signature = inspect.signature(fn)
+        make = CLAIMS[name]
+
         @functools.wraps(fn)
         def call(*args: Any, **kwargs: Any) -> Any:
-            with lock:
-                return fn(*args, **kwargs)
+            named = signature.bind(*args, **kwargs).arguments
+            # One lookup serves both the lock key and the claim.
+            patient = named["patient"] if "patient" in named else patient_of(verifier_client, named["appointment_id"])
+            with locks.hold(patient or None):
+                to_claim = lambda *_a, **_k: make(**{**named, "patient": patient})  # noqa: E731
+                return watched(fn, verifier, to_claim, log, on_verdict=on_verdict)(*args, **kwargs)
 
         return call
 
@@ -115,8 +161,8 @@ def build_tools(
     for schema in TOOL_SCHEMAS:
         name = schema["name"]
         fn = raw[name]
-        if name in makers:  # reads (list_appointments) need no check
-            fn = serialized(watched(fn, verifier, makers[name], log, on_verdict=on_verdict))
+        if name in CLAIMS:  # reads (list_appointments) need no check
+            fn = checked(name, fn)
         tools.append(StructuredTool.from_function(func=fn, name=name, description=schema["description"]))
     return tools
 

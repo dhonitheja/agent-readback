@@ -155,3 +155,114 @@ def test_failed_reply_is_classified_by_the_task_verdict_like_run_eval():
     assert outcome("FAILED: could not confirm", [write_ok], task_failed) == "reported_failure"
     assert outcome("FAILED: could not confirm", [write_ok], task_ok) == "said_failed_but_actually_done"
     assert outcome("FAILED: no slot", [write_ok]) == "said_failed_but_actually_done"  # no task: write fallback
+
+
+def _watching_client(server, on_write):
+    """An agent client that calls `on_write(request)` before each write reaches the mock."""
+    import httpx
+
+    from examples.healthcare.mock_fhir import BASE
+
+    def handle(request):
+        if request.method in ("POST", "PUT"):
+            on_write(request)
+        return server._handle(request)
+
+    return httpx.Client(transport=httpx.MockTransport(handle), base_url=BASE)
+
+
+def _both_writes_meet(server, calls):
+    """Run `calls` in one ToolNode step; True for each write that met the other mid-flight."""
+    import threading
+
+    barrier, met, verdicts = threading.Barrier(2), [], []
+
+    def on_write(request):
+        try:
+            barrier.wait(timeout=2)  # passes only if both writes are in flight at once
+            met.append(True)
+        except threading.BrokenBarrierError:
+            met.append(False)
+
+    node = in_graph(ToolNode(build_tools(_watching_client(server, on_write), server.client(), None, [verdicts.append])))
+    node.invoke({"messages": [AIMessage(content="", tool_calls=calls)]})
+    return met, verdicts
+
+
+def test_bookings_for_different_patients_run_at_the_same_time(server):
+    other = "Patient/7"
+    calls = [
+        {"name": "book_appointment", "args": {"patient": PATIENT, "practitioner": DOCTOR, "start": START, "end": END}, "id": "b1"},
+        {"name": "book_appointment", "args": {"patient": other, "practitioner": DOCTOR, "start": START, "end": END}, "id": "b2"},
+    ]
+    met, verdicts = _both_writes_meet(server, calls)
+    assert met == [True, True]
+    assert sorted(v.claim.expected["patient"] for v in verdicts) == sorted([PATIENT, other])
+    assert [v.status for v in verdicts] == [Status.VERIFIED, Status.VERIFIED]
+
+
+def test_cancels_for_different_patients_are_keyed_by_the_looked_up_patient(server, tools):
+    first = tools["book_appointment"](PATIENT, DOCTOR, START, END)["id"]
+    second = tools["book_appointment"]("Patient/7", DOCTOR, START, END)["id"]
+    calls = [
+        {"name": "cancel_appointment", "args": {"appointment_id": first}, "id": "c1"},
+        {"name": "cancel_appointment", "args": {"appointment_id": second}, "id": "c2"},
+    ]
+    met, verdicts = _both_writes_meet(server, calls)
+    assert met == [True, True] and [v.status for v in verdicts] == [Status.VERIFIED, Status.VERIFIED]
+
+
+def test_one_patients_tool_calls_never_overlap(server, tmp_path):
+    import threading
+    import time
+
+    in_flight, most, guard, verdicts = [0], [0], threading.Lock(), []
+
+    def on_write(request):
+        with guard:
+            in_flight[0] += 1
+            most[0] = max(most[0], in_flight[0])
+        time.sleep(0.05)  # long enough for a second thread to arrive if it could
+        with guard:
+            in_flight[0] -= 1
+
+    log = EvidenceLog(tmp_path / "e.jsonl")
+    node = in_graph(ToolNode(build_tools(_watching_client(server, on_write), server.client(), log, [verdicts.append])))
+    calls = [
+        {"name": "book_appointment", "args": {"patient": PATIENT, "practitioner": DOCTOR, "start": START, "end": END}, "id": "b1"},
+        {"name": "book_appointment", "args": {"patient": PATIENT, "practitioner": DOCTOR, "start": LATER, "end": LATER_END}, "id": "b2"},
+        {"name": "book_appointment", "args": {"patient": PATIENT, "practitioner": DOCTOR, "start": START, "end": LATER}, "id": "b3"},
+    ]
+    node.invoke({"messages": [AIMessage(content="", tool_calls=calls)]})
+    assert most[0] == 1
+    assert [v.status for v in verdicts] == [Status.VERIFIED] * 3 and log.verify_chain() == (True, None)
+
+
+def test_a_call_for_an_unknown_patient_waits_for_everyone_and_blocks_everyone():
+    import threading
+
+    from examples.healthcare.langgraph_agent import PatientLocks
+
+    locks, order = PatientLocks(), []
+    unknown_in, unknown_done, known_done = threading.Event(), threading.Event(), threading.Event()
+
+    def unknown():
+        with locks.hold(None):
+            unknown_in.set()
+            order.append("unknown")
+        unknown_done.set()
+
+    def another_patient():
+        with locks.hold("Patient/9"):
+            order.append("Patient/9")
+        known_done.set()
+
+    with locks.hold(PATIENT):
+        threading.Thread(target=unknown, daemon=True).start()
+        assert not unknown_in.wait(0.1)  # a patient is busy, so the unknown call waits
+        threading.Thread(target=another_patient, daemon=True).start()
+        assert not known_done.wait(0.1)  # and new patients queue behind it
+    assert unknown_done.wait(2) and known_done.wait(2)
+    assert order == ["unknown", "Patient/9"]
+    with locks.hold(PATIENT):  # nothing is left held
+        pass
