@@ -77,12 +77,20 @@ class Verifier(Protocol):
         """Read the system again and judge the claim."""
 
 
+def _same(want: Any, have: Any) -> bool:
+    # Python treats True == 1 and False == 0; a system of record that says `true`
+    # where the claim says 1 (or the reverse) has not confirmed the claim.
+    if isinstance(want, bool) or isinstance(have, bool):
+        return type(want) is type(have) and want == have
+    return bool(have == want)
+
+
 def compare_fields(expected: dict[str, Any], actual: dict[str, Any]) -> list[Finding]:
     """Return one finding per expected field that is absent or different."""
     findings: list[Finding] = []
     for name, want in expected.items():
         have = actual.get(name)
-        if have == want:
+        if _same(want, have):
             continue
         if have is None:
             findings.append(Finding(FindingKind.WRONG_VALUE, f"{name} is not set", name, want, None))
@@ -111,6 +119,38 @@ class Watch:
             callback(verdict)
 
 
+class _NoSnapshot:
+    """Marks a snapshot that raised: the claim can only be unverified."""
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+
+def _unreachable(claim: Claim, reason: str) -> Verdict:
+    return Verdict(Status.UNVERIFIED, claim, (Finding(FindingKind.UNREACHABLE, reason),))
+
+
+def _snapshot(verifier: Verifier, probe: Claim) -> Any:
+    # A verifier that raises (a bug, or an error type it did not expect) must not stop
+    # the agent or lose the evidence record: the claim becomes `unverified` instead.
+    try:
+        return verifier.snapshot(probe)
+    except Exception as error:
+        return _NoSnapshot(error)
+
+
+def _check_once(verifier: Verifier, claim: Claim, before: Any) -> Verdict:
+    if isinstance(before, _NoSnapshot):
+        return _unreachable(claim, f"the snapshot raised {type(before.error).__name__}: {before.error}")
+    try:
+        verdict = verifier.check(claim, before)
+    except Exception as error:
+        return _unreachable(claim, f"the verifier raised {type(error).__name__}: {error}")
+    if not isinstance(verdict, Verdict):
+        return _unreachable(claim, f"the verifier returned {type(verdict).__name__}, not a Verdict")
+    return verdict
+
+
 def _check(
     verifier: Verifier,
     claim: Claim,
@@ -120,12 +160,12 @@ def _check(
     settle_delay: float = 0.5,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Verdict:
-    verdict = verifier.check(claim, before)
+    verdict = _check_once(verifier, claim, before)
     for _ in range(max(settle_attempts, 1) - 1):
         if verdict.status is not Status.FAILED:
             break
         sleep(settle_delay)
-        verdict = verifier.check(claim, before)
+        verdict = _check_once(verifier, claim, before)
     return verdict
 
 
@@ -157,9 +197,14 @@ def recheck(
     claim = replace(claim, context={"recheck_of": first, **claim.context})
     again = getattr(verifier, "recheck", None)
     if again is None or not observed:
-        new = Verdict(Status.UNVERIFIED, claim, (Finding(FindingKind.UNREACHABLE, "nothing to re-check"),))
+        new = _unreachable(claim, "nothing to re-check")
     else:
-        new = again(claim, observed)
+        try:
+            new = again(claim, observed)
+        except Exception as error:
+            new = _unreachable(claim, f"the verifier raised {type(error).__name__}: {error}")
+        if not isinstance(new, Verdict):
+            new = _unreachable(claim, f"the verifier returned {type(new).__name__}, not a Verdict")
     Watch()._record(new, log, on_verdict)
     return new
 
@@ -192,7 +237,7 @@ def watch(
             escalate(w.verdict)
     """
     held = Watch()
-    before = verifier.snapshot(probe)
+    before = _snapshot(verifier, probe)
     try:
         yield held
     finally:

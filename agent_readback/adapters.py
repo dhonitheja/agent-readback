@@ -25,7 +25,7 @@ import functools
 import inspect
 from typing import Any, Callable, Iterable
 
-from .core import Claim, Verdict, Verifier, Watch, _check, watch
+from .core import Claim, Verdict, Verifier, Watch, _check, _snapshot, watch
 
 ToClaim = Callable[..., "Claim | None"]
 
@@ -59,7 +59,13 @@ def watched(
     callbacks = tuple(on_verdict)
 
     def final(probe: Claim, result: Any) -> Claim:
-        return Claim(probe.action, said(result), probe.expected, probe.context)
+        # The tool already ran: a `said` that cannot read its result must not turn a
+        # finished write into an exception for the caller. The verdict comes from the read-back.
+        try:
+            message = said(result)
+        except Exception as error:
+            message = f"[said() raised {type(error).__name__}]"
+        return Claim(probe.action, message, probe.expected, probe.context)
 
     # An object with `async def __call__` is not a coroutine function to inspect, but
     # calling it returns a coroutine; treat it as async or the check runs before the write.
@@ -72,7 +78,7 @@ def watched(
             if probe is None:
                 return await fn(*args, **kwargs)
             w = Watch()
-            before = await asyncio.to_thread(verifier.snapshot, probe)
+            before = await asyncio.to_thread(_snapshot, verifier, probe)
 
             async def finish(claim: Claim) -> None:
                 try:
@@ -89,8 +95,9 @@ def watched(
             except BaseException:
                 await finish(probe)
                 raise
-            w.claims(final(probe, result))
-            await finish(w.claim)
+            claim = final(probe, result)
+            w.claims(claim)
+            await finish(claim)
             return result
 
         return run_async

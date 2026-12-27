@@ -48,7 +48,7 @@ class WebhookAlert:
         if verdict.status is Status.VERIFIED:
             return
         if self.key and is_log_key(self.key):  # a log may have started using this key after creation
-            self.last_error = ValueError(f"alert key is also an evidence-log key; alert not sent")
+            self.last_error = ValueError("alert key is also an evidence-log key; alert not sent")
             return
         payload = {
             "status": verdict.status.value,
