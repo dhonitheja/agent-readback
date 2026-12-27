@@ -23,13 +23,13 @@ CREATE = "fhir.appointment.create"
 UPDATE = "fhir.appointment.update"
 CANCEL = "fhir.appointment.cancel"
 MAX_PAGES = 20
-_FHIR_ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")  # FHIR R4 id datatype
+FHIR_ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")  # FHIR R4 id datatype
 
 
 def _appointment_id(value: Any) -> str:
     # The id goes into the request path. An id like "1/_history/2" would read an old
     # version and ".." would walk out of /Appointment, so anything else is a read error.
-    if not isinstance(value, str) or not _FHIR_ID.match(value) or not value.strip("."):
+    if not isinstance(value, str) or not FHIR_ID.fullmatch(value) or not value.strip("."):
         raise ValueError(f"claim id {value!r} is not a valid FHIR id")
     return value
 
