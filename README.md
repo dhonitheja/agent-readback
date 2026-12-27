@@ -115,8 +115,8 @@ is not a measurement of any real agent.
 
 | Verifier | Actions | Catches |
 |---|---|---|
-| `FhirAppointmentVerifier` | `fhir.appointment.create`, `.update`, `.cancel` | never stored, wrong time or practitioner, duplicate booking, wrong appointment changed |
-| `StripeRefundVerifier` | `stripe.refund.create` | refund never issued, wrong amount or currency, failed refund, double refund |
+| `FhirAppointmentVerifier` | `fhir.appointment.create`, `.update`, `.cancel` | never stored, wrong time or practitioner, duplicate booking, wrong appointment changed, another of the patient's appointments changed or removed |
+| `StripeRefundVerifier` | `stripe.refund.create` | refund never issued, wrong amount or currency, failed or canceled refund, double refund; a refund still `pending` or `requires_action` is left `unverified` |
 | `SqlRowVerifier` | `sql.row.insert`, `sql.row.update` | row absent, wrong column value, unclaimed extra or deleted rows |
 
 To add one, implement `snapshot(claim)` and `check(claim, before)` from
@@ -308,7 +308,10 @@ restricted key with `refunds: read`, a database role with `SELECT` only).
 |---|---|
 | Agent claims success, system disagrees | Independent read-back; verdict is deterministic, never from an LLM |
 | Agent crashes after writing | `watch` still checks and logs before the exception propagates |
-| Evidence record edited, deleted or reordered | Sequence number + hash chain; `verify-log` reports the first bad record |
+| Verifier raises (a bug or an unexpected error) | `watch` and `watched` record `unverified` with an `unreachable` finding; the agent's own result or exception is kept and the evidence record is still written |
+| Claim id steers the read elsewhere | A FHIR update or cancel `id` must match the FHIR id format (so `1/_history/1` or `..` cannot read an old version or another resource), and a read that returns a different Appointment is `unverified`; an empty FHIR `patient` or Stripe `payment_intent` is `unverified` before any read |
+| Status that does not prove the effect | Unless the claim names a status, a Stripe refund verifies only when `succeeded`; `pending` and `requires_action` are `unverified`, an unknown status is `unverified`. A boolean never matches a number in field comparison |
+| Evidence record edited, deleted or reordered | Sequence number + hash chain; `verify-log` reports the first bad record; `EvidenceLog.append` refuses to extend a log whose chain does not verify with its key |
 | Whole chain rewritten by someone with file access | HMAC-SHA256 with `READBACK_LOG_KEY`; a chain built without the key fails verification (see note 1) |
 | Newest records dropped | `EvidenceLog(anchor=FileAnchor(...))` plus `verify-log --anchor FILE` or `--head HASH` reports BROKEN when the anchored head is missing; only as strong as the anchor copy the writer cannot rewrite (see [Detecting truncation](#detecting-truncation)) |
 | Personal data in the log | Redacted by default: no observed values, no agent text (keyed digest only), expected values replaced unless named in `keep_fields` |
@@ -356,8 +359,8 @@ external security or compliance review has been done.
 
 ## What is tested and what is not
 
-Version 0.3.1. The suite has 200 offline tests; with the optional test dependencies
-installed, 199 pass on Windows and the symlink test is skipped there without symlink privileges; elsewhere it runs too. A separate public HAPI FHIR R4 sandbox run verified 10 scripted
+Version 0.3.1 plus the unreleased changes in the changelog. The suite has 261 offline tests. With the optional test dependencies
+installed, 256 pass on Linux, where the 5 Windows-only access tests skip; on Windows those run and the symlink test is skipped without symlink privileges. A separate public HAPI FHIR R4 sandbox run verified 10 scripted
 operations (6 bookings, 1 reschedule, 3 cancellations); this is a
 compatibility smoke test, not production validation. A Stripe test-mode run
 produced the expected verdict for all four refund scenarios, using a separate
