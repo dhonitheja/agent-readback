@@ -1,3 +1,4 @@
+import json
 import asyncio
 import sqlite3
 import sys
@@ -128,7 +129,8 @@ def test_mcp_client_session_call_tool(server, tools):
     asyncio.run(scenario())
 
     assert [v.status for v in verdicts] == [Status.VERIFIED, Status.FAILED]
-    assert '"ok": true' in verdicts[0].claim.agent_said.lower()
+    # mcp 1.x and 2.0-2.3 write `{"ok": true, ...}`, 2.4+ writes `{"ok":true,...}`: read the JSON, not the spacing.
+    assert json.loads(verdicts[0].claim.agent_said)["ok"] is True
 
 
 def test_mcp_stdio_tool_write_is_verified(tmp_path):

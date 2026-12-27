@@ -4,7 +4,51 @@ All notable changes to `agent-readback`. Dates are UTC.
 
 ## Unreleased
 
+### Changed
+
+- FHIR: the snapshot now keeps each of the patient's appointments, not only
+  their ids, so an appointment the claim did not name that is changed (for
+  example cancelled or moved) or disappears during the action is an
+  `extra_effect`. Before, a correct booking that also cancelled another
+  appointment for the same patient was `verified`. `snapshot()` returns a dict
+  of appointments by id; `check()` still accepts the old set of ids, which can
+  only reveal new appointments.
+- Stripe: unless the claim names a status, only a `succeeded` refund verifies.
+  `requires_action` is `unverified` with a `pending` finding (re-check it like
+  `pending`), and a missing or unknown status is `unverified`. Before, both
+  were `verified`.
+- `EvidenceLog.append` refuses to extend an existing log whose chain does not
+  verify with this log's key (tampered, written with another key, or keyed and
+  opened without one). Appending would have buried new records behind a chain
+  that can never verify.
+- Packaging: `license` is an SPDX string and the build needs setuptools 77+;
+  the old table form stops building after 2027-02-18. Project URLs added.
+
 ### Fixed
+
+- A verifier that raised in `snapshot`, `check` or `recheck` (a bug, or an
+  error type it did not expect) escaped `watch()` and `watched()`: the agent's
+  call failed, an exception from the agent was replaced by the verifier's, and
+  no evidence record was written. The verdict is now `unverified` with an
+  `unreachable` finding and the agent's own result or exception is kept. A
+  `check` that returns something other than a `Verdict` is `unverified` too.
+- `compare_fields` treated `True` as equal to `1` and `False` as equal to `0`,
+  so a boolean read back could confirm a numeric claim (and the reverse).
+- FHIR: an update or cancel claim's `id` went into the request path unchecked.
+  An id such as `1/_history/1` read an old version of the appointment, so a
+  cancel could be confirmed from history. Ids must now match the FHIR id
+  format, and a read that returns a different appointment than the one asked
+  for is `unverified`. A claim with an empty or non-string `patient` is
+  `unverified` and searches nothing (an empty search can match every patient).
+- Stripe: a claim with an empty or non-string `payment_intent` is
+  `unverified` and lists nothing (the list endpoint would return refunds for
+  every payment on the account).
+- `watched()`: a `said` function that raised turned a finished write into an
+  exception for the caller. The write is still checked, and the claim's
+  message records that `said` failed.
+- `test_mcp_client_session_call_tool` matched the exact JSON spacing of the
+  tool result and failed on MCP 2.4, which writes compact JSON; it now reads
+  the JSON.
 
 - `readback dashboard` on a phone: every table had a 520px minimum width, so
   at 375px the Failed and Unverified counts and the findings Count column were

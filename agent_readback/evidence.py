@@ -22,7 +22,10 @@ set). Pass `keep_fields` to store the values of named fields, or
 is always stored as given: keep personal data out of it.
 
 The file is created readable by its owner only (where the OS supports it) and
-opened in append mode. Use one writer per file.
+opened in append mode. Use one writer per file. An existing log is extended
+only if its chain verifies with this log's key: appending to a broken chain,
+or with the wrong key or none, would bury good records behind a chain that can
+never verify, so `append` raises instead.
 """
 
 from __future__ import annotations
@@ -201,6 +204,13 @@ class EvidenceLog:
         for record in self.records():
             self._last = record["hash"]
             self._count += 1
+        self._cannot_extend: str | None = None
+        if self._count:
+            intact, bad = self.verify_chain()
+            if not intact:
+                why = "it was written with a key this log does not have" if self.needs_key() else (
+                    f"record {bad} does not match the chain with this log's key")
+                self._cannot_extend = f"refusing to append to {self.path}: {why}"
 
     @property
     def head(self) -> str:
@@ -212,6 +222,8 @@ class EvidenceLog:
             return self._append(verdict)
 
     def _append(self, verdict: Verdict) -> str:
+        if self._cannot_extend:
+            raise ValueError(self._cannot_extend)
         body = verdict.to_dict()
         if not self.keep_all:
             body = redact(body, self.keep, self.key)

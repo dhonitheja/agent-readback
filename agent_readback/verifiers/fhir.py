@@ -5,12 +5,13 @@ Actions:
   fhir.appointment.update   expected: id and patient (required), plus the fields that must hold
   fhir.appointment.cancel   expected: id and patient (required); status must be "cancelled"
 
-For every action, any Appointment for the same patient that appears during the
-action and was not claimed is reported as an extra effect.
+For every action, any Appointment for the same patient that appears, changes or
+disappears during the action and was not claimed is reported as an extra effect.
 """
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -22,6 +23,23 @@ CREATE = "fhir.appointment.create"
 UPDATE = "fhir.appointment.update"
 CANCEL = "fhir.appointment.cancel"
 MAX_PAGES = 20
+FHIR_ID = re.compile(r"^[A-Za-z0-9\-.]{1,64}$")  # FHIR R4 id datatype
+
+
+def _appointment_id(value: Any) -> str:
+    # The id goes into the request path. An id like "1/_history/2" would read an old
+    # version and ".." would walk out of /Appointment, so anything else is a read error.
+    if not isinstance(value, str) or not FHIR_ID.fullmatch(value) or not value.strip("."):
+        raise ValueError(f"claim id {value!r} is not a valid FHIR id")
+    return value
+
+
+def _patient_reference(expected: dict[str, Any]) -> str:
+    patient = expected["patient"]
+    # An empty search parameter can match every patient on some servers.
+    if not isinstance(patient, str) or not patient.strip():
+        raise ValueError("claim patient is not a non-empty reference")
+    return patient
 
 
 def normalize_instant(value: Any) -> Any:
@@ -140,52 +158,66 @@ class FhirAppointmentVerifier:
             raise ValueError(f"FHIR next link points off the server: {target.scheme}://{target.host}")
 
     def _one(self, appointment_id: str) -> dict[str, Any] | None:
+        appointment_id = _appointment_id(appointment_id)
         response = self.client.get(f"Appointment/{appointment_id}", headers={"Cache-Control": "no-cache"})
         if response.status_code in (404, 410):
             return None
         response.raise_for_status()
-        return flatten_appointment(response.json())
+        current = flatten_appointment(response.json())
+        if current["id"] != appointment_id:  # a redirect or proxy answered for another resource
+            raise ValueError(f"asked for Appointment {appointment_id} but the server returned {current['id']}")
+        return current
 
     # -- protocol ----------------------------------------------------------
-    def snapshot(self, claim: Claim) -> set[str] | None:
+    def snapshot(self, claim: Claim) -> dict[str, dict[str, Any]] | None:
+        """The patient's appointments before the action, by id, or None if they could not be read."""
         try:
-            return set(self._appointments(claim.expected["patient"]))
+            if claim.action in (UPDATE, CANCEL):
+                _appointment_id(claim.expected["id"])  # an unusable id cannot be checked afterwards either
+            return self._appointments(_patient_reference(claim.expected))
         except (httpx.HTTPError, KeyError, ValueError):
             return None
 
-    def check(self, claim: Claim, before: set[str] | None) -> Verdict:
+    def check(self, claim: Claim, before: dict[str, dict[str, Any]] | set[str] | None) -> Verdict:
+        # `before` is the snapshot: appointments by id. A set of ids (the 0.3 snapshot)
+        # is still accepted; it can only reveal new appointments, not changed ones.
         if before is None:
             return self._unverified(claim, "no snapshot was taken before the action")
         expected = _normalized(claim.expected)
         try:
-            now = self._appointments(expected["patient"])
+            now = self._appointments(_patient_reference(expected))
             created = [item for key, item in now.items() if key not in before]
             if claim.action == CREATE:
-                return self._check_create(claim, expected, created)
+                return self._check_create(claim, expected, created, self._changes(before, now, None))
             if claim.action in (UPDATE, CANCEL):
-                return self._check_existing(claim, expected, created)
+                changed = self._changes(before, now, expected["id"])
+                return self._check_existing(claim, expected, created, self._extras(created) + changed)
         except (httpx.HTTPError, KeyError, ValueError) as error:
             return self._unverified(claim, f"could not read the FHIR server: {error}")
         return self._unverified(claim, f"unknown action {claim.action!r}")
 
     # -- judgements --------------------------------------------------------
-    def _check_create(self, claim: Claim, expected: dict[str, Any], created: list[dict[str, Any]]) -> Verdict:
+    def _check_create(
+        self, claim: Claim, expected: dict[str, Any], created: list[dict[str, Any]], changed: list[Finding],
+    ) -> Verdict:
         if not created:
             finding = Finding(FindingKind.MISSING, "no new Appointment exists for this patient")
-            return Verdict(Status.FAILED, claim, (finding,), {"created": []})
+            return Verdict(Status.FAILED, claim, (finding, *changed), {"created": []})
         ranked = sorted(created, key=lambda item: len(compare_fields(expected, item)))
         best, others = ranked[0], ranked[1:]
-        findings = compare_fields(expected, best) + self._extras(others)
+        findings = compare_fields(expected, best) + self._extras(others) + changed
         return self._verdict(claim, findings, {"created": created})
 
-    def _check_existing(self, claim: Claim, expected: dict[str, Any], created: list[dict[str, Any]]) -> Verdict:
+    def _check_existing(
+        self, claim: Claim, expected: dict[str, Any], created: list[dict[str, Any]], side_effects: list[Finding],
+    ) -> Verdict:
         current = self._one(expected["id"])
         if current is None:
             finding = Finding(FindingKind.MISSING, f"Appointment {expected['id']} no longer exists")
-            return Verdict(Status.FAILED, claim, (finding, *self._extras(created)), {"created": created})
+            return Verdict(Status.FAILED, claim, (finding, *side_effects), {"created": created})
         if claim.action == CANCEL:
             expected = {"id": expected["id"], "patient": expected["patient"], "status": "cancelled"}
-        findings = compare_fields(expected, current) + self._extras(created)
+        findings = compare_fields(expected, current) + side_effects
         return self._verdict(claim, findings, {"current": current, "created": created})
 
     @staticmethod
@@ -194,6 +226,24 @@ class FhirAppointmentVerifier:
             Finding(FindingKind.EXTRA_EFFECT, f"unclaimed Appointment {item['id']} was also created", actual=item)
             for item in items
         ]
+
+    @staticmethod
+    def _changes(
+        before: dict[str, dict[str, Any]] | set[str], now: dict[str, dict[str, Any]], claimed: str | None,
+    ) -> list[Finding]:
+        """Appointments the claim did not name that changed or disappeared during the action."""
+        if not isinstance(before, dict):
+            return []
+        findings = []
+        for key, old in before.items():
+            if key == claimed:
+                continue
+            new = now.get(key)
+            if new is None:
+                findings.append(Finding(FindingKind.EXTRA_EFFECT, f"unclaimed Appointment {key} disappeared", actual=None))
+            elif new != old:
+                findings.append(Finding(FindingKind.EXTRA_EFFECT, f"unclaimed Appointment {key} was also changed", actual=new))
+        return findings
 
     @staticmethod
     def _verdict(claim: Claim, findings: list[Finding], observed: dict[str, Any]) -> Verdict:
