@@ -146,7 +146,10 @@ def test_cancel_is_verified_and_cancelling_the_wrong_one_is_caught(server, tools
     with watch(verifier, claim) as watched:
         tools["cancel_appointment"](other)
     assert watched.verdict.status is Status.FAILED
-    assert [f.field for f in watched.verdict.findings] == ["status"]
+    assert [(f.kind, f.field) for f in watched.verdict.findings] == [
+        (FindingKind.WRONG_VALUE, "status"), (FindingKind.EXTRA_EFFECT, None),  # the other one was cancelled
+    ]
+    assert other in watched.verdict.findings[1].detail
     with watch(verifier, claim) as watched:
         tools["cancel_appointment"](target)
     assert watched.verdict.status is Status.VERIFIED
@@ -221,7 +224,7 @@ def test_absolute_next_link_on_the_same_server_is_followed():
         })
 
     with httpx.Client(transport=httpx.MockTransport(handle), base_url="https://fhir.test") as client:
-        assert FhirAppointmentVerifier(client).snapshot(create_claim()) == set()
+        assert FhirAppointmentVerifier(client).snapshot(create_claim()) == {}
     assert len(pages) == 2
 
 
@@ -253,7 +256,7 @@ def test_root_relative_next_link_is_not_appended_to_the_base_path():
         return httpx.Response(200, json={"resourceType": "Bundle", "entry": [], "link": [{"relation": "next", "url": "/r4/Appointment?page=2"}]})
 
     with httpx.Client(transport=httpx.MockTransport(handle), base_url="https://fhir.test/r4/") as client:
-        assert FhirAppointmentVerifier(client).snapshot(create_claim()) == set()
+        assert FhirAppointmentVerifier(client).snapshot(create_claim()) == {}
     assert paths == ["/r4/Appointment", "/r4/Appointment"]
 
 
@@ -266,7 +269,7 @@ def test_odd_next_links_never_crash_the_snapshot(link):
 
     with httpx.Client(transport=httpx.MockTransport(handle), base_url="https://fhir.test") as client:
         result = FhirAppointmentVerifier(client).snapshot(create_claim())
-    assert result in (set(), None)  # followed, or refused as unverified; never an exception
+    assert result in ({}, None)  # followed, or refused as unverified; never an exception
 
 
 MALFORMED_BUNDLES = {
@@ -324,7 +327,7 @@ def test_next_link_without_a_usable_url_is_an_incomplete_read_not_verified(next_
     with httpx.Client(transport=transport, base_url="https://fhir.test") as client:
         verifier = FhirAppointmentVerifier(client)
         before = verifier.snapshot(create_claim())
-        assert before == set()
+        assert before == {}
         assert verifier.check(create_claim(), before).status is Status.UNVERIFIED
 
 

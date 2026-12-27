@@ -7,9 +7,11 @@ Action:
 It lists refunds for the payment intent before and after the action. A refund
 that was claimed but is absent is `missing`; a wrong amount or currency is
 `wrong_value`; a second new refund is `extra_effect` (a double refund). A refund
-that matches but is still `pending` with the bank is `unverified` with a
-`pending` finding; pass that verdict to `agent_readback.recheck` once the bank
-has had time to settle it.
+that matches but is still `pending` with the bank, or waits on the customer
+(`requires_action`), is `unverified` with a `pending` finding; pass that verdict
+to `agent_readback.recheck` once the bank has had time to settle it. Unless the
+claim names a status, only a `succeeded` refund verifies: `failed` and
+`canceled` are `failed`, and a status Readback does not know is `unverified`.
 
 Build the client with a restricted, read-only Stripe key, for example:
     httpx.Client(base_url="https://api.stripe.com", auth=(RESTRICTED_KEY, ""))
@@ -26,6 +28,8 @@ from ..core import Claim, Finding, FindingKind, Status, Verdict, compare_fields
 
 CREATE = "stripe.refund.create"
 FIELDS = ("id", "amount", "currency", "status", "payment_intent", "charge")
+UNSETTLED = ("pending", "requires_action")  # may still succeed; re-check later
+REFUSED = ("failed", "canceled")
 MAX_PAGES = 50  # 5000 refunds on one payment intent; a server that pages forever gets `unverified`, not a hang
 
 
@@ -93,9 +97,17 @@ class StripeRefundVerifier:
             params["starting_after"] = cursor
         raise ValueError(f"more than {MAX_PAGES} pages of refunds; refusing to continue")
 
+    @staticmethod
+    def _payment_intent(claim: Claim) -> str:
+        payment_intent = claim.expected["payment_intent"]
+        if not isinstance(payment_intent, str) or not payment_intent.strip():
+            # Without it the list endpoint returns refunds for every payment on the account.
+            raise ValueError("claim payment_intent is not a non-empty string")
+        return payment_intent
+
     def snapshot(self, claim: Claim) -> set[str] | None:
         try:
-            return set(self._refunds(claim.expected["payment_intent"]))
+            return set(self._refunds(self._payment_intent(claim)))
         except (httpx.HTTPError, KeyError, ValueError):
             return None
 
@@ -108,7 +120,7 @@ class StripeRefundVerifier:
         if claim.action != CREATE:
             return unreachable(f"unknown action {claim.action!r}")
         try:
-            now = self._refunds(claim.expected["payment_intent"])
+            now = self._refunds(self._payment_intent(claim))
         except (httpx.HTTPError, KeyError, ValueError) as error:
             return unreachable(f"could not read Stripe: {error}")
         return self._judge(claim, before, now)
@@ -121,20 +133,25 @@ class StripeRefundVerifier:
         ranked = sorted(created, key=lambda item: len(compare_fields(claim.expected, item)))
         best, others = ranked[0], ranked[1:]
         findings = compare_fields(claim.expected, best)
-        if "status" not in claim.expected and best.get("status") == "pending" and not findings and not others:
-            # Not yet settled by the bank: neither proven nor contradicted. Re-check later.
-            pending = Finding(FindingKind.PENDING, f"refund {best['id']} is still pending; re-check later")
+        status = best.get("status")
+        if "status" not in claim.expected and status != "succeeded" and status not in REFUSED and not findings and not others:
+            if status in UNSETTLED:
+                # Not yet settled by the bank or the customer: neither proven nor contradicted. Re-check later.
+                pending = Finding(FindingKind.PENDING, f"refund {best['id']} is still {status}; re-check later")
+            else:
+                # A missing or unknown status is not proof that money moved.
+                pending = Finding(FindingKind.UNREACHABLE, f"refund {best['id']} has status {status!r}, which Readback does not judge")
             return Verdict(Status.UNVERIFIED, claim, (pending,), {"created": created})
-        if "status" not in claim.expected and best.get("status") in ("failed", "canceled"):
+        if "status" not in claim.expected and status in REFUSED:
             findings.append(
-                Finding(FindingKind.WRONG_VALUE, f"refund status is {best['status']!r}", "status", "succeeded", best["status"])
+                Finding(FindingKind.WRONG_VALUE, f"refund status is {status!r}", "status", "succeeded", status)
             )
         findings += [
             Finding(FindingKind.EXTRA_EFFECT, f"unclaimed refund {other['id']} was also created", actual=other)
             for other in others
         ]
-        status = Status.VERIFIED if not findings else Status.FAILED
-        return Verdict(status, claim, tuple(findings), {"created": created})
+        verdict = Status.VERIFIED if not findings else Status.FAILED
+        return Verdict(verdict, claim, tuple(findings), {"created": created})
 
     def recheck(self, claim: Claim, observed: dict[str, Any]) -> Verdict:
         """Judge the refunds seen at the first check again; refunds created since then are not counted."""
@@ -142,7 +159,7 @@ class StripeRefundVerifier:
             return Verdict(Status.UNVERIFIED, claim, (Finding(FindingKind.UNREACHABLE, f"unknown action {claim.action!r}"),))
         try:
             first = {item["id"] for item in observed["created"]}
-            now = self._refunds(claim.expected["payment_intent"])  # one read, so nothing slips in between
+            now = self._refunds(self._payment_intent(claim))  # one read, so nothing slips in between
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
             # Keep `observed` so the caller can queue this verdict again.
             finding = Finding(FindingKind.UNREACHABLE, f"could not re-check Stripe: {error}")
